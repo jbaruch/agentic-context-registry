@@ -11,6 +11,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/packageref"
 )
 
@@ -313,6 +314,17 @@ func parseInvocation(command Command, args []string, capture ...*commandLine) (I
 	switch command {
 	case CommandSkill:
 		invocation.Subcommand = positionals[0]
+		if invocation.Subcommand == "setup" && flags.skillProject && len(positionals) == 2 {
+			words := []string{"acr", "skill", "setup", "--project"}
+			for _, option := range flags.options {
+				words = append(words, option...)
+			}
+			dir := positionals[1]
+			if !strings.HasPrefix(dir, "/") && !strings.HasPrefix(dir, "./") && !strings.HasPrefix(dir, "../") {
+				dir = "./" + dir
+			}
+			return Invocation{}, false, usageError("--project is a switch that uses the current directory.\nRun %s && %s", diagnostic.ShellCommand("cd", dir), diagnostic.ShellCommand(words...))
+		}
 		show := invocation.Subcommand == "show"
 		if len(positionals) == 2 && (!show || positionals[1] != "reference") ||
 			show && (flags.skillProject || len(flags.agents) != 0 || flags.output == OutputJSON) ||
@@ -832,6 +844,7 @@ func parseFlags(spec commandSpec, args []string) (parsedFlags, []string, error) 
 				} else {
 					flags.replaceEdited = true
 				}
+				flags.options = append(flags.options, args[start:index+1])
 				continue
 			}
 			return parsedFlags{}, nil, usageError("unknown flag %q for %s\nrun 'acr %s --help' for supported options", name, spec.command, spec.command)
