@@ -36,7 +36,7 @@ func TestAntigravitySharedDelivery(t *testing.T) {
 		{"oversized rule host", []string{"codex", "antigravity"}, true, "AGENTS.md", strings.Repeat("é", 11_995) + "\n", "limit 24000 bytes", nil},
 		{"deeper host", []string{"codex", "antigravity"}, true, "AGENTS.md", "@guide.md\n", "redirected to [\"guide.md\"]. Copy any instructions that must still load automatically", nil},
 		{"missing rule producer", []string{"antigravity"}, true, "AGENTS.md", "user\n", "acr init --agent antigravity --agent codex", nil},
-		{"disabled shared skills", []string{"codex", "antigravity"}, false, "AGENTS.md", "user\n", "all selected agents, run acr realize", nil},
+		{"disabled shared skills", []string{"codex", "antigravity"}, false, "AGENTS.md", "user\n", "all selected agents, run acr init --agent antigravity --agent codex --shared-skills", nil},
 		{"cursor rule duplicate", []string{"codex", "cursor", "antigravity"}, true, "AGENTS.md", "user\n", ".cursor/rules", nil},
 		{name: "planned root with carried Cursor", agents: []string{"codex", "antigravity"}, carried: []string{"cursor"}, want: ".cursor/rules"},
 		{name: "planned Cursor with carried root", agents: []string{"cursor"}, carried: []string{"codex", "antigravity"}, want: ".cursor/rules"},

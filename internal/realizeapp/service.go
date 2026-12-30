@@ -683,7 +683,11 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 					return Result{}, checkErr
 				}
 				if valid {
-					unsupported.Choices = []string{"  - For all selected agents, run " + cli.RecoveryCommand(ctx, cli.CommandRealize, []string{})}
+					retry := cli.RecoveryCommand(ctx, cli.CommandRealize, []string{})
+					if proposed.SharedSkills && !state.Project.SharedSkills {
+						retry = cli.SetupRecoveryCommand(ctx, proposed.Agents, true)
+					}
+					unsupported.Choices = []string{"  - For all selected agents, run " + retry}
 					return Result{}, err
 				}
 			}
