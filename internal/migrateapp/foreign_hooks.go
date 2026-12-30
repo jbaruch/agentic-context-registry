@@ -540,18 +540,31 @@ func shellInputText(source string) string {
 		if token == "<<<" || !strings.HasPrefix(token, "<<") {
 			continue
 		}
-		delimiter := inlineHookText(strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(token, "<<"), "-")))
-		for source != "" {
-			line, _, _ := strings.Cut(source, "\n")
-			end := min(len(source), len(line)+1)
-			kept.WriteString(source[:end])
-			source = source[end:]
-			line = strings.TrimSuffix(line, "\r")
-			if strings.HasPrefix(token, "<<-") {
-				line = strings.TrimLeft(line, "\t")
+		// All documents declared on this line follow it in order.
+		header, rest, newline := strings.Cut(source, "\n")
+		if !newline {
+			return kept.String() + source
+		}
+		kept.WriteString(header + "\n")
+		source = rest
+		for _, opening := range shellCommentOrWord.FindAllString(token+header, -1) {
+			if opening == "<<<" || !strings.HasPrefix(opening, "<<") {
+				continue
 			}
-			if line == delimiter {
-				break
+			key, stripTabs := strings.CutPrefix(opening[2:], "-")
+			delimiter := inlineHookText(strings.TrimSpace(key))
+			for source != "" {
+				line, _, _ := strings.Cut(source, "\n")
+				end := min(len(source), len(line)+1)
+				kept.WriteString(source[:end])
+				source = source[end:]
+				line = strings.TrimSuffix(line, "\r")
+				if stripTabs {
+					line = strings.TrimLeft(line, "\t")
+				}
+				if line == delimiter {
+					break
+				}
 			}
 		}
 	}
@@ -588,6 +601,59 @@ func managedInputWords(plan *migrate.FinalizePlan, command, reason, cwd string) 
 	return inputs
 }
 
+func shellScriptOperand(command string, program []string) string {
+	if len(program) == 0 || !shellInterpreter.MatchString(inlineHookText(program[0])) {
+		return ""
+	}
+	args := program[1:]
+	for len(args) > 0 {
+		word := inlineHookText(args[0])
+		args = args[1:]
+		switch {
+		case word == "--":
+			if len(args) > 0 {
+				return inlineHookText(args[0])
+			}
+		case !strings.HasPrefix(word, "-"):
+			return word
+		case word == "--rcfile" || word == "--init-file":
+			if len(args) > 0 {
+				args = args[1:]
+			}
+		case strings.HasPrefix(word, "--"):
+			continue
+		case strings.Contains(word, "c"):
+			return ""
+		case strings.Contains(word, "s"):
+			return hookStdinFile(command)
+		case strings.HasSuffix(word, "o") || strings.HasSuffix(word, "O"):
+			if len(args) > 0 {
+				args = args[1:]
+			}
+		}
+	}
+	return ""
+}
+
+// Only literal fd 0 redirects in this simple command supply a shell program.
+func hookStdinFile(command string) string {
+	var input, prior string
+	end := 0
+	for _, span := range hookWords.FindAllStringIndex(command, -1) {
+		between := command[end:span[0]]
+		if strings.ContainsAny(between, ";&|()\n") {
+			break
+		}
+		word := command[span[0]:span[1]]
+		otherFD := strings.HasPrefix(between, "<") && strings.Trim(prior, "0123456789") == "" && strings.Trim(prior, "0") != ""
+		if !otherFD && strings.TrimSpace(between) == "<" {
+			input = inlineHookText(word)
+		}
+		prior, end = word, span[1]
+	}
+	return input
+}
+
 // Inspect project files once. Never execute them or follow a second hop.
 func inspectHookInputs(snapshot adapter.Snapshot, plan *migrate.FinalizePlan, command, reason, cwd string, generated bool) error {
 	command = adapter.StripHookStandDown(command)
@@ -610,36 +676,7 @@ func inspectHookInputs(snapshot adapter.Snapshot, plan *migrate.FinalizePlan, co
 			words = append(words, operand)
 		}
 	}
-	script := ""
-	if len(program) > 1 && shellInterpreter.MatchString(inlineHookText(program[0])) {
-		for _, option := range program[1:] {
-			word := inlineHookText(option)
-			if word == "--" {
-				continue
-			}
-			if !strings.HasPrefix(word, "-") {
-				script = word
-				break
-			}
-			if strings.HasPrefix(word, "--") {
-				continue
-			}
-			if strings.Contains(word, "c") {
-				break
-			}
-			if strings.Contains(word, "s") {
-				// With -s, argv is data. Only the input redirection
-				// supplies a file containing the shell program.
-				for _, span := range hookWords.FindAllStringIndex(command, -1) {
-					prefix := strings.TrimSpace(command[:span[0]])
-					if strings.HasSuffix(prefix, "<") && !strings.HasSuffix(prefix, "<<") {
-						script = inlineHookText(command[span[0]:span[1]])
-					}
-				}
-				break
-			}
-		}
-	}
+	script := shellScriptOperand(command, program)
 	// A quoted inline command (e.g. sh -c 'sh scripts/check.sh') can name
 	// a project file. Probe its words too, without following another script.
 	for _, word := range words {
