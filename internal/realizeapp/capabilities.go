@@ -69,7 +69,7 @@ func checkProjectCapabilities(ctx context.Context, root *os.Root, project *depen
 				refused.Skills = skills
 			}
 			refused.WouldEnableSharing = !originalSharing && slices.ContainsFunc(options, func(o SelectionOption) bool { return o.shared })
-			refused.Choices = SelectionCommands(ctx, options, refused.WouldEnableSharing)
+			refused.Choices = SelectionCommands(ctx, options)
 			failure := capabilityError(ctx, refused, command, nil, true)
 			if cli.IsFirstInstall(ctx) && len(options) > 0 && slices.ContainsFunc(refused.Combinations, func(c adapter.UnsupportedCombination) bool {
 				switch adapter.ConflictKind(c.Code) {
@@ -223,10 +223,10 @@ type selectionRenderError struct{ error }
 func (err *selectionRenderError) Unwrap() error { return err.error }
 
 // SelectionCommands renders each validated selection with its original command options.
-func SelectionCommands(ctx context.Context, options []SelectionOption, enableSharing bool) []string {
+func SelectionCommands(ctx context.Context, options []SelectionOption) []string {
 	var commands []string
 	for _, option := range options {
-		command := cli.SetupRecoveryCommand(ctx, option.Agents, enableSharing && option.shared)
+		command := cli.SetupRecoveryCommand(ctx, option.Agents)
 		label := "Retry with"
 		if option.Removed != "" {
 			label = "Remove " + option.Removed

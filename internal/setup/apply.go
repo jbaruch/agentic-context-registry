@@ -20,7 +20,8 @@ type Selection struct {
 	Agents    []string
 	Freshness string
 	Track     bool
-	// SharedSkills records the stored layout or an explicit opt-in during init.
+	// SharedSkills is the stored shared skill layout. Stored reports it and
+	// Apply preserves it.
 	SharedSkills bool
 }
 
@@ -95,10 +96,6 @@ func Initialize(ctx context.Context, root string, selection Selection, dryRun bo
 			if err != nil {
 				return dependency.State{}, Result{}, instructionMigration{}, err
 			}
-		}
-		if selection.SharedSkills {
-			state.Project.SharedSkills = true
-			state.Project.SchemaVersion = max(state.Project.SchemaVersion, dependency.SharedSkillsSchemaVersion)
 		}
 		if check != nil {
 			if checked == nil {

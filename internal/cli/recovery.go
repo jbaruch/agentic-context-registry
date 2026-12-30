@@ -24,17 +24,14 @@ type commandLine struct {
 // command inherits only options its own parser accepts. A retry keeps its operands.
 func RecoveryCommand(ctx context.Context, command Command, agents []string) string {
 	line, _ := ctx.Value(commandLineKey{}).(commandLine)
-	return line.recoveryCommand(command, agents, false)
+	return line.recoveryCommand(command, agents)
 }
 
-// InitAgentFlags carries the complete agent selection and its sharing opt-in.
-func InitAgentFlags(agents []string, shared bool) []string {
+// InitAgentFlags carries the complete agent selection.
+func InitAgentFlags(agents []string) []string {
 	var args []string
 	for _, agent := range agents {
 		args = append(args, "--agent", agent)
-	}
-	if shared && slices.Contains(agents, "antigravity") {
-		args = append(args, "--shared-skills")
 	}
 	return args
 }
@@ -65,26 +62,26 @@ func AfterSetupCommand(ctx context.Context, command Command) string {
 	case line.command == CommandInstall || command == CommandInit:
 		return ""
 	default:
-		return line.recoveryCommand(command, []string{}, false)
+		return line.recoveryCommand(command, []string{})
 	}
 }
 
 // SetupRecoveryCommand carries a verified selection through setup and the original install.
-func SetupRecoveryCommand(ctx context.Context, agents []string, shared bool) string {
+func SetupRecoveryCommand(ctx context.Context, agents []string) string {
 	line, _ := ctx.Value(commandLineKey{}).(commandLine)
 	if line.firstInstall {
-		return line.recoveryCommand(CommandInstall, agents, shared)
+		return line.recoveryCommand(CommandInstall, agents)
 	}
-	setup := line.recoveryCommand(CommandInit, agents, shared)
+	setup := line.recoveryCommand(CommandInit, agents)
 	if line.command != CommandInit {
 		apply := line
 		apply.options = slices.DeleteFunc(slices.Clone(line.options), func(option []string) bool { return option[0] == "--dry-run" })
 		if len(apply.options) != len(line.options) {
-			setup += "\nWhen ready to save this selection, run " + apply.recoveryCommand(CommandInit, agents, shared)
+			setup += "\nWhen ready to save this selection, run " + apply.recoveryCommand(CommandInit, agents)
 		}
 	}
 	if line.command == CommandInstall {
-		setup += "\nThen retry: " + line.recoveryCommand(CommandInstall, agents, shared)
+		setup += "\nThen retry: " + line.recoveryCommand(CommandInstall, agents)
 	}
 	return setup
 }
@@ -96,7 +93,7 @@ func InstallAfterSetupCommand(ctx context.Context) string {
 		name, _, _ := strings.Cut(option[0], "=")
 		return name == "--freshness"
 	})
-	return line.recoveryCommand(CommandInstall, []string{}, false)
+	return line.recoveryCommand(CommandInstall, []string{})
 }
 
 // RealizeRecoveryCommand retains the effective project and preview mode even
@@ -109,7 +106,7 @@ func RealizeRecoveryCommand(ctx context.Context, project string, agents []string
 	if dryRun && !slices.ContainsFunc(line.options, func(option []string) bool { return option[0] == "--dry-run" }) {
 		line.options = append(slices.Clone(line.options), []string{"--dry-run"})
 	}
-	return line.recoveryCommand(CommandRealize, agents, false)
+	return line.recoveryCommand(CommandRealize, agents)
 }
 
 // ReviewSelectionCommand keeps the original scope when discovery suggests a runner.
@@ -122,12 +119,12 @@ func (line commandLine) withReviewRunner(runner string) string {
 	if runner != "" {
 		line.options = append([][]string{{"--runner", runner}}, line.options...)
 	}
-	return line.recoveryCommand(CommandReview, nil, false)
+	return line.recoveryCommand(CommandReview, nil)
 }
 
-func (line commandLine) recoveryCommand(command Command, agents []string, shared bool) string {
+func (line commandLine) recoveryCommand(command Command, agents []string) string {
 	args := []string{"acr", string(command)}
-	args = append(args, InitAgentFlags(agents, shared)...)
+	args = append(args, InitAgentFlags(agents)...)
 	for _, option := range line.options {
 		name, _, _ := strings.Cut(option[0], "=")
 		if name == "--project" || name == "--agent" && (agents != nil || command != line.command) {

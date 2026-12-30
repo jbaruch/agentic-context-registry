@@ -733,11 +733,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 					return Result{}, checkErr
 				}
 				if valid {
-					retry := cli.RecoveryCommand(ctx, cli.CommandRealize, []string{})
-					if full.SharedSkills && !state.Project.SharedSkills {
-						retry = cli.SetupRecoveryCommand(ctx, full.Agents, true)
-					}
-					unsupported.Choices = []string{"  - For all selected agents, run " + retry}
+					unsupported.Choices = []string{"  - For all selected agents, run " + cli.RecoveryCommand(ctx, cli.CommandRealize, []string{})}
 					return Result{}, err
 				}
 			}
@@ -750,7 +746,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 					return Result{}, checkErr
 				}
 				if valid {
-					unsupported.Choices = []string{"  - Add a companion: " + cli.SetupRecoveryCommand(ctx, companion.Agents, companion.SharedSkills && !state.Project.SharedSkills)}
+					unsupported.Choices = []string{"  - Add a companion: " + cli.SetupRecoveryCommand(ctx, companion.Agents)}
 				}
 				return Result{}, err
 			}
@@ -758,7 +754,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 			if optionErr != nil {
 				return Result{}, optionErr
 			}
-			unsupported.Choices = SelectionCommands(ctx, options, !state.Project.SharedSkills)
+			unsupported.Choices = SelectionCommands(ctx, options)
 		}
 		var required *adapter.RetainedRuleError
 		if errors.As(err, &required) {

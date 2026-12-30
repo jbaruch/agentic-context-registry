@@ -71,7 +71,6 @@ func (application *Application) chooseSetup(ctx context.Context, invocation cli.
 		return setup.Selection{}, err
 	}
 	judged := stored
-	judged.SharedSkills = stored.SharedSkills || invocation.SharedSkills
 	judged.Track = stored.Track || invocation.Track
 	layout := projectLayout(ctx, invocation.ProjectDirectory, judged, contents, pkg)
 	agents, err := application.chooseAgents(ctx, invocation, stored, layout, configured)
@@ -82,7 +81,7 @@ func (application *Application) chooseSetup(ctx context.Context, invocation cli.
 	if err != nil {
 		return setup.Selection{}, err
 	}
-	selection := setup.Selection{Agents: agents, Freshness: string(policy), Track: invocation.Track, SharedSkills: invocation.SharedSkills}
+	selection := setup.Selection{Agents: agents, Freshness: string(policy), Track: invocation.Track}
 	if invocation.Command == cli.CommandInit && application.interactive(invocation) && len(invocation.Agents) == 0 {
 		selection.Expected = &snapshot
 	}
@@ -155,13 +154,13 @@ func (application *Application) chooseAgents(ctx context.Context, invocation cli
 				return option.Agents, nil
 			}
 			ctx = cli.WithSetupPolicy(ctx, cli.CommandInstall, string(invocation.Freshness))
-			commands := realizeapp.SelectionCommands(ctx, options, false)
+			commands := realizeapp.SelectionCommands(ctx, options)
 			if len(commands) == 0 {
 				compatible, _ := setup.Compatible(nil, agents, layout)
 				if len(compatible) == 0 {
 					compatible, _ = setup.Compatible([]string{"codex"}, agents, layout)
 				}
-				commands = []string{"Retry with: " + cli.SetupRecoveryCommand(ctx, compatible, false)}
+				commands = []string{"Retry with: " + cli.SetupRecoveryCommand(ctx, compatible)}
 			}
 			lines := append([]string{reason, "Nothing was written."}, commands...)
 			return nil, &cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Actionable: true, Message: strings.Join(lines, "\n")}
@@ -215,7 +214,7 @@ func (application *Application) expandAllAgents(ctx context.Context, invocation 
 			invocation.Agents = detected
 			return invocation, nil // The capability check uses the locked packages.
 		}
-		stored := setup.Selection{Agents: state.Project.Agents, SharedSkills: state.Project.SharedSkills || invocation.SharedSkills, Track: state.Project.TrackRealized || invocation.Track}
+		stored := setup.Selection{Agents: state.Project.Agents, SharedSkills: state.Project.SharedSkills, Track: state.Project.TrackRealized || invocation.Track}
 		layout := projectLayout(ctx, invocation.ProjectDirectory, stored, nil, nil)
 		if conflicts := layout.Conflicts(detected); len(conflicts) != 0 {
 			options, err := realizeapp.VerifiedRemovals(detected, conflicts[0].Agents[0], func(ids []string) (bool, bool, error) {
@@ -225,7 +224,7 @@ func (application *Application) expandAllAgents(ctx context.Context, invocation 
 				return invocation, err
 			}
 			message := fmt.Sprintf("--agent all would select %s\n%s\nnothing was written\nName the agents instead.", strings.Join(detected, ", "), explain(conflicts[0]).reason)
-			lines := append([]string{message}, realizeapp.SelectionCommands(ctx, options, false)...)
+			lines := append([]string{message}, realizeapp.SelectionCommands(ctx, options)...)
 			return invocation, &cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Actionable: true, Message: strings.Join(lines, "\n")}
 		}
 	}
@@ -436,8 +435,7 @@ func (application *Application) unselectedNotices(ctx context.Context, projectDi
 		}
 	}
 	conflicts := layout.Conflicts(proposed)
-	share := contents != nil && contents.Skills && !stored.SharedSkills
-	initArgs := append([]string{"acr", "init"}, cli.InitAgentFlags(proposed, share)...)
+	initArgs := append([]string{"acr", "init"}, cli.InitAgentFlags(proposed)...)
 	realizeArgs := []string{"acr", "realize"}
 	if output == cli.OutputJSON {
 		initArgs = append(initArgs, "--json")

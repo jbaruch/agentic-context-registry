@@ -335,7 +335,6 @@ func mutatingHelpFlags(help string) []string {
 		"--pin":                     true,
 		"--policy":                  true,
 		"--repository":              true,
-		"--shared-skills":           true,
 		"--track":                   true,
 		"--vendor-unmapped":         true,
 	}
@@ -368,7 +367,6 @@ func safetyFlagKey(base, flag string) string {
 		"--pin":                     "--pin",
 		"--policy":                  "--policy POLICY",
 		"--repository":              "--repository URL",
-		"--shared-skills":           "--shared-skills",
 		"--track":                   "--track",
 		"--vendor-unmapped":         "--vendor-unmapped",
 	}

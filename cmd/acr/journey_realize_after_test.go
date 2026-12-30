@@ -442,8 +442,8 @@ func TestInstallCapabilityRefusalPreservesProject(t *testing.T) {
 	if !ok || details["code"] != "unsupported_adapter_capability" || len(combos) != 1 || combos[0].(map[string]any)["source"] != alpha.source || combos[0].(map[string]any)["kind"] != "script" {
 		t.Fatalf("capability JSON: %s", failed.stderr)
 	}
-	installed := project.run(0, "init", "--agent", "codex", "--agent", "antigravity", "--shared-skills", "--non-interactive")
-	project.run(0, "install", alpha.source, "--non-interactive")
+	project.run(0, "init", "--agent", "codex", "--agent", "antigravity", "--non-interactive")
+	installed := project.run(0, "install", alpha.source, "--non-interactive")
 	if !loadJourneyState(t, project).Project.SharedSkills || strings.Count(installed.stderr, "Enabled shared skills") != 1 {
 		t.Fatalf("auto-fix: %s", installed.stderr)
 	}
@@ -508,7 +508,6 @@ func TestSharedSkillPreflightChecksOnlyPackageFiles(t *testing.T) {
 	if err := os.Remove(project.path(guide)); err != nil {
 		t.Fatal(err)
 	}
-	project.run(0, "init", "--agent", "antigravity", "--agent", "codex", "--shared-skills", "--freshness", "none")
 	project.run(0, args...)
 	assertProjectFile(t, project, note, "My notes\n", 0644)
 }
@@ -544,6 +543,8 @@ func TestInitFollowupLoadsLockedPlugins(t *testing.T) {
 	project.run(0, "check")
 }
 
+// Automatic sharing for Antigravity keeps the comments, line endings and other
+// bytes of agents.yaml.
 func TestSharingOptInPreservesProjectYAML(t *testing.T) {
 	for _, command := range []string{"install", "init", "realize", "update"} {
 		t.Run(command, func(t *testing.T) {
@@ -554,21 +555,14 @@ func TestSharingOptInPreservesProjectYAML(t *testing.T) {
 			project.run(0, "install", plugin.source, "--lock-only", "--agent", "antigravity", "--agent", "codex", "--freshness", "none", "--non-interactive")
 			const settings = "# Team routing\r\nschemaVersion: 6\r\nfreshness: none\r\nagents: [codex, antigravity]\r\nsharedSkills: false # Keep private\r\ndependencies:\r\n  - source: github:example/alpha\r\n    requested: latest\r\n"
 			reverify2Put(t, project.root, "agents.yaml", settings, 0644)
-			before := project.snapshot()
-			refusal := project.run(2, command, "--non-interactive")
-			project.assertUnchanged(before, "saved sharing preference")
-			if !strings.Contains(refusal.stderr, "--shared-skills") {
-				t.Fatal(refusal.stderr)
-			}
-			changed := project.run(0, "init", "--agent", "antigravity", "--agent", "codex", "--shared-skills", "--non-interactive")
+			changed := project.run(0, command, "--non-interactive")
 			if strings.Count(changed.stderr, "Changed sharedSkills from false to true in agents.yaml so Antigravity can load plugin skills.") != 1 {
 				t.Fatal(changed.stderr)
 			}
 			assertProjectFile(t, project, "agents.yaml", strings.Replace(settings, "sharedSkills: false", "sharedSkills: true", 1), 0644)
 			missing := strings.Replace(settings, "sharedSkills: false # Keep private\r\n", "", 1)
 			reverify2Put(t, project.root, "agents.yaml", missing, 0644)
-			project.run(2, command, "--non-interactive")
-			enabled := project.run(0, "init", "--agent", "antigravity", "--agent", "codex", "--shared-skills", "--non-interactive")
+			enabled := project.run(0, command, "--non-interactive")
 			if strings.Count(enabled.stderr, "Enabled shared skills") != 1 {
 				t.Fatal(enabled.stderr)
 			}
