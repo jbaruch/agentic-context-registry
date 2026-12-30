@@ -3,6 +3,7 @@ package eval
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"errors"
 	"io/fs"
 	"os"
@@ -118,6 +119,15 @@ func snapshot(ctx context.Context, source, dest, skill string) (revision, error)
 	if skill == "" {
 		if _, err := readResults(live); err != nil {
 			return revision{}, failure("invalid_evals", "%v", err)
+		}
+		// Publication needs a temporary sibling even when results.json exists.
+		name := ".acr-eval-" + rand.Text()
+		probe, err := live.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+		if err != nil {
+			return revision{}, failure("invalid_evals", "Make %s writable to save results.json: %v", suite, err)
+		}
+		if err := errors.Join(probe.Close(), live.Remove(name)); err != nil {
+			return revision{}, failure("invalid_evals", "Check temporary file cleanup in %s: %v", suite, err)
 		}
 	}
 	wanted := map[string]bool{}

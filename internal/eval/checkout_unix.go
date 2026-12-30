@@ -23,6 +23,8 @@ type prepareRunner func(context.Context, string, string, revision, *runReport) (
 
 func native(id string) (command string, prepare prepareRunner, public []string) {
 	switch id {
+	case "copilot":
+		return "copilot", prepareCopilot, []string{copilotModel}
 	case "claude-code":
 		return "claude", prepareClaude, claudeModels
 	case "grok":
@@ -34,6 +36,9 @@ func native(id string) (command string, prepare prepareRunner, public []string) 
 }
 
 func runCheckout(ctx context.Context, input cli.Invocation, dir, version string) (result cli.Result, err error) {
+	if reason := evalRefusal(input.EvalRunner); reason != "" {
+		return result, failure("eval_runner_unavailable", reason)
+	}
 	command, prepare, _ := native(input.EvalRunner)
 	if command == "" {
 		return result, failure("eval_runner_unavailable", "Eval execution for %s is not available yet.", input.EvalRunner)

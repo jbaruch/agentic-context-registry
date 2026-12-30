@@ -1,0 +1,130 @@
+//go:build darwin || linux
+
+package eval
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/jbaruch/agentic-context-registry/internal/agentexec"
+	"github.com/jbaruch/agentic-context-registry/internal/cli"
+)
+
+const fakeCopilot = `#!/bin/bash
+set -euo pipefail
+echo "$*" >> .launches
+if [[ "$1" == --version ]]; then echo 'GitHub Copilot CLI 1.0.129.'; exit 0; fi
+input=$(/bin/cat)
+[[ "$HOME" == "$PWD/.home" && "$COPILOT_HOME" == "$HOME/.copilot" && "$TMPDIR" == "$HOME" ]]
+[[ "$*" == *--model=gpt-5.4* && "$*" == *--output-format=json* ]]
+case "$input" in
+  *quota*) echo '{"type":"session.error","data":{"errorType":"quota"}}'; exit 1 ;;
+  *broken*) exit 1 ;;
+  *foreign*) echo '{"type":"session.skills_loaded","data":{"skills":[{"enabled":true,"path":"/personal/SKILL.md"}]}}'; exit 0 ;;
+  *leak*) echo '{"type":"tool.execution_start","data":{"toolName":"view"}}'; exit 0 ;;
+  *truncated*) echo '{"type":"assistant.message","data":{"content":"partial"}}'; exit 0 ;;
+esac
+echo '{"type":"assistant.usage","data":{"model":"actual"}}'
+if [[ "$*" == *'--available-tools= '* ]]; then
+  [[ ! -e .github && "$input" == *'names a station'* && "$input" != *'acr__example'* ]]
+  echo '{"type":"assistant.message","data":{"content":"{\"criteria\":[{\"id\":\"transfer\",\"met\":true}]}"}}'
+else
+  [[ -d .git && "$input" == *'Find a route.'* && "$*" == *--trust-folder* ]]
+  if [[ -d .github ]]; then
+    path="$PWD/.github/skills/acr__example__routes__search/SKILL.md"
+    [[ -s "$path" && -s .github/hooks/acr.json ]]
+    printf '{"type":"session.skills_loaded","data":{"skills":[{"enabled":true,"path":"%s"}]}}\n' "$path"
+    printf '{"type":"skill.invoked","data":{"path":"%s"}}\n' "$path"
+  fi
+  echo '{"type":"assistant.message","data":{"content":"station"}}'
+fi
+echo '{"type":"result","exitCode":0}'
+`
+
+func TestCopilotPackage(t *testing.T) {
+	src := checkout(t, "skills/search/a")
+	commitFixture(t, src)
+	bin := t.TempDir()
+	write(t, bin, "copilot", fakeCopilot)
+	cmd, prepare, _ := native("copilot")
+	args := cli.Invocation{EvalRunner: "copilot", EvalRun: true, EvalRepeats: 3}
+	result, err := runInstalled(t.Context(), args, src, "fixture", filepath.Join(bin, cmd), prepare)
+	if err != nil {
+		t.Fatalf("%v %s", err, result.Message)
+	}
+	report := result.Value.(*runReport)
+	if report.Invocations != 12 || report.Model == nil || *report.Model != "actual" || report.JudgeModel == nil || *report.JudgeModel != "actual" {
+		t.Fatalf("%+v", report)
+	}
+	for _, row := range report.Scenarios[0].Runs {
+		if row.Error != nil || row.WithPackage == nil || !slices.Equal(row.WithPackage.Activated, []string{"search"}) {
+			t.Fatalf("%+v", row)
+		}
+	}
+}
+
+func TestCopilotFailures(t *testing.T) {
+	bin := t.TempDir()
+	write(t, bin, "copilot", fakeCopilot)
+	for _, tc := range []struct {
+		prompt string
+		role   invocationRole
+		want   error
+	}{
+		{"quota", solve, agentexec.ErrAccount},
+		{"broken", solve, agentexec.ErrExit},
+		{"foreign", solve, errRunnerPolicy},
+		{"leak", judge, errRunnerPolicy},
+		{"truncated", judge, errVerdict},
+	} {
+		in := invocation{dir: t.TempDir(), role: tc.role, prompt: []byte(tc.prompt)}
+		_, err := runCopilot(t.Context(), filepath.Join(bin, "copilot"), nil, in)
+		if !errors.Is(err, tc.want) {
+			t.Errorf("%s: %v", tc.prompt, err)
+		}
+		data, err := os.ReadFile(filepath.Join(in.dir, ".launches"))
+		if err != nil || strings.Count(string(data), "\n") != 1 {
+			t.Errorf("launches: %q %v", data, err)
+		}
+	}
+}
+
+func TestCopilotRepeatBudget(t *testing.T) {
+	bin := t.TempDir()
+	write(t, bin, "copilot", fakeCopilot)
+	for _, tc := range []struct {
+		first string
+		want  int
+	}{
+		{"quota", 1},
+		{"broken", 9},
+		{"Find a route.", 12},
+	} {
+		report := runReport{Repeats: 3}
+		s := scenario{ID: "route", task: []byte("Find a route."), rubric: []byte(rubric), Criteria: []criterion{{"transfer", 2}}}
+		calls := 0
+		err := report.evaluate(t.Context(), t.TempDir(), t.TempDir(), []scenario{s}, func(ctx context.Context, in invocation) (invocationResult, error) {
+			if calls == 0 {
+				in.prompt = []byte(tc.first)
+			}
+			if err := os.Mkdir(filepath.Join(in.dir, ".git"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			got, err := runCopilot(ctx, filepath.Join(bin, "copilot"), nil, in)
+			log, readErr := os.ReadFile(filepath.Join(in.dir, ".launches"))
+			if readErr != nil {
+				t.Fatal(readErr)
+			}
+			calls += strings.Count(string(log), "\n")
+			return got, err
+		})
+		if calls != tc.want || (err != nil) != (tc.first == "quota") {
+			t.Errorf("%s: %d launches, %v", tc.first, calls, err)
+		}
+	}
+}

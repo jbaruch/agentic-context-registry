@@ -541,6 +541,12 @@ write host files only in its own scratch directory. Trusted package hooks inheri
 this boundary and retain access to credentials.
 Hooks and their children running outside the agent’s supervised process group can survive completion or cancellation, even if a child never detaches itself.
 
+For GitHub Copilot, use `acr eval PATH --run --runner copilot` with Copilot CLI
+1.0.129 or later and a token in `COPILOT_GITHUB_TOKEN`, `GH_TOKEN` or `GITHUB_TOKEN`.
+Each prompt gets a fresh home. Both solves and judges request `gpt-5.4`.
+ACR stops if Copilot omits model evidence or fails to confirm the package skills.
+Cursor and Antigravity previews explain their execution limits and show zero calls.
+
 A fresh judge with tools disabled grades each final answer and its new text files
 using only the task and rubric. Keep secrets out of answers. Each scenario reports
 weighted scores, signed criterion lift and which package skills activated. A
