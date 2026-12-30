@@ -335,6 +335,26 @@ func TestLocalCanonicalDirectoryAndInvalidAuthorization(t *testing.T) {
 	requireLocalCode(t, err, cli.CodeLocalSourceUnavailable)
 }
 
+func TestLocalInstallIgnoresOtherStalePath(t *testing.T) {
+	project, source, service, _ := localFixture(t)
+	parent := filepath.Join(t.TempDir(), "parent")
+	moved := filepath.Join(parent, "other")
+	if err := ExtractPackageArchive(packageArchiveFor(t, "owner/other", "1.0.0", "other\n"), moved); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.InstallLocal(t.Context(), project, moved, false); err != nil {
+		t.Fatal(err)
+	}
+	// A file in place of the parent makes the old path fail with ENOTDIR.
+	if err := os.RemoveAll(parent); err != nil {
+		t.Fatal(err)
+	}
+	writeLocalTestFile(t, filepath.Dir(parent), "parent", "", 0o600)
+	if _, err := service.InstallLocal(t.Context(), project, source, false); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestLocalSchemaContractsAndDowngrade(t *testing.T) {
 	project, source, service, _ := localFixture(t)
 	result, err := service.InstallLocal(context.Background(), project, source, false)

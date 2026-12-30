@@ -338,14 +338,8 @@ func (service *Service) installLocal(ctx context.Context, project, localPath str
 			if declared.Path == "" || declared.Source == locked.Source {
 				continue
 			}
-			info, err := os.Stat(localDirectory(project, declared.Path))
-			if errors.Is(err, os.ErrNotExist) {
-				continue
-			}
-			if err != nil {
-				return localError(project, cli.CodeLocalSourceUnavailable, declared, err)
-			}
-			if os.SameFile(target, info) {
+			// An unreadable path cannot be the directory being installed.
+			if info, err := os.Stat(localDirectory(project, declared.Path)); err == nil && os.SameFile(target, info) {
 				return localNameMismatch(declared, locked.Source)
 			}
 		}
