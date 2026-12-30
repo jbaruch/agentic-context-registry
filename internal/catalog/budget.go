@@ -73,22 +73,18 @@ type budget struct {
 	halted    string
 	requests  map[string]int
 	// Core quota from rate_limit, then from every core response.
-	remaining      int
-	used           int
-	quotaCurrent   bool
-	reset          time.Time
-	baselineUsed   int       // usage already reflected in the opening quota
-	windowStart    int       // local core request count at that baseline
-	baselineAt     time.Time // when the opening or rollover quota was observed
-	outsideUsed    int       // concurrent calls between quota observations
-	sampleDuration time.Duration
-	retryAfter     string // validated Retry-After advice for a throttled pass
+	remaining    int
+	used         int
+	quotaCurrent bool
+	reset        time.Time
+	retryAfter   string // validated Retry-After advice for a throttled pass
 	// Code search quota from rate_limit, then from every search response.
 	search         quota
 	searchObserved time.Time
 	firstPageAt    time.Time
 	firstPageUsed  int
-	quotaProbe     bool // allows one additional rate_limit read after the observed search window resets
+	warnings       []string // first run-out warning per resource
+	quotaProbe     bool     // allows one additional rate_limit read after the observed search window resets
 }
 
 func newBudget(clock Clock, limits Limits) *budget {
@@ -107,27 +103,17 @@ func (b *budget) plan(core, search quota) {
 	now := b.clock.Now()
 	b.remaining, b.reset = core.Remaining, time.Unix(core.Reset, 0)
 	b.used, b.quotaCurrent = core.Used, true
-	b.baselineAt, b.baselineUsed, b.windowStart = now, core.Used, b.requests["core"]
-	affordable := max(core.Remaining-b.limits.CoreReserve, 0)
-	b.allowed = min(affordable, b.limits.CoreCalls)
-	if b.allowed > 0 {
-		b.interval = max(b.limits.Window/time.Duration(b.allowed), max(b.reset.Sub(now), 0)/time.Duration(affordable))
-	}
+	b.allowed = min(max(core.Remaining-b.limits.CoreReserve, 0), b.limits.CoreCalls)
+	b.pace(now)
+	b.project(map[string]int{})
 }
 
-// projectedOutside projects only concurrent usage observed since the opening reading.
-func (b *budget) projectedOutside(now time.Time) int {
-	if b.outsideUsed == 0 || !now.Before(b.reset) {
-		return 0
+// pace spreads the quota left above the reserve over the time to its reset,
+// so calls slow down as anything sharing the account spends it.
+func (b *budget) pace(now time.Time) {
+	if left := b.remaining - b.limits.CoreReserve; b.allowed > 0 && left > 0 {
+		b.interval = max(b.limits.Window/time.Duration(b.allowed), b.reset.Sub(now)/time.Duration(left))
 	}
-	if b.sampleDuration <= 0 {
-		return b.remaining
-	}
-	projected := math.Ceil(float64(b.outsideUsed) * b.reset.Sub(now).Seconds() / b.sampleDuration.Seconds())
-	if projected >= float64(b.remaining) {
-		return b.remaining
-	}
-	return int(projected)
 }
 
 // halt records the first stop reason. The caller holds b.mu.
@@ -188,7 +174,7 @@ func (b *budget) spareFrom(start time.Time) int {
 	if b.halted != "" {
 		return 0
 	}
-	left := min(b.allowed-b.requests["core"], b.remaining-b.limits.CoreReserve-b.projectedOutside(start))
+	left := min(b.allowed-b.requests["core"], b.remaining-b.limits.CoreReserve)
 	if b.nextCore.After(start) {
 		start = b.nextCore
 	}
@@ -236,7 +222,7 @@ func (b *budget) admit(ctx context.Context, class string) (time.Duration, error)
 			defer b.mu.Unlock()
 			return 0, b.halt("core call cap")
 		}
-		if b.requests[class] >= b.allowed || b.remaining-b.limits.CoreReserve-b.projectedOutside(now) < 1 {
+		if b.requests[class] >= b.allowed || b.remaining <= b.limits.CoreReserve {
 			defer b.mu.Unlock()
 			return 0, b.halt("core quota headroom")
 		}
@@ -307,6 +293,7 @@ func (b *budget) observeSearch(header http.Header) {
 		b.firstPageAt, b.firstPageUsed = now, q.Used
 	}
 	b.search, b.searchObserved = q, now
+	b.project(map[string]int{})
 }
 
 func readQuota(header http.Header, resource string) (quota, bool) {
@@ -333,14 +320,10 @@ func (b *budget) observe(header http.Header) {
 
 // observeCore updates the quota without changing the pass cap. The caller holds b.mu.
 func (b *budget) observeCore(q quota) {
-	now := b.clock.Now()
-	if resetAt := time.Unix(q.Reset, 0); !resetAt.Equal(b.reset) {
-		b.baselineAt = now
-		b.reset, b.baselineUsed, b.windowStart = resetAt, q.Used, b.requests["core"]
-	}
-	b.outsideUsed = max(q.Used-b.baselineUsed-(b.requests["core"]-b.windowStart), 0)
-	b.sampleDuration = now.Sub(b.baselineAt)
+	b.reset = time.Unix(q.Reset, 0)
 	b.remaining, b.used, b.quotaCurrent = q.Remaining, q.Used, true
+	b.pace(b.clock.Now())
+	b.project(map[string]int{})
 }
 
 // room returns how many body bytes the next read may take: what is left of
@@ -383,7 +366,7 @@ var haltAdvice = map[string]string{
 	"deadline":              "GitHub was slow or the quota forced slow pacing; compare requests.core with core.affordable before changing Limits.Window",
 	"quota headers missing": "GitHub omitted rate-limit headers; check https://www.githubstatus.com and rerun after the reset",
 	"download byte cap":     "a response exceeded the byte budget; check bytes and raise Limits.Bytes only for a known large plugin",
-	"throttled":             "GitHub rate-limited the token; rerun after the reset, and check that nothing else uses the crawler's token",
+	"throttled":             "GitHub rate-limited the token; rerun after the reset",
 }
 
 // prepareQuotaProbe admits at most one additional quota read per pass.
@@ -399,12 +382,11 @@ func (b *budget) prepareQuotaProbe(forSearch bool) bool {
 	return b.quotaProbe
 }
 
-// report attributes each quota window to the dedicated crawler principal.
+// report includes all account usage in the observed quota windows.
 // A request without confirmed usage leaves that resource unavailable.
 func (b *budget) report(counts map[string]int) (string, string, []string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	now := b.clock.Now()
 	for class, count := range b.requests {
 		counts["requests."+class] = count
 	}
@@ -418,11 +400,19 @@ func (b *budget) report(counts map[string]int) (string, string, []string) {
 			advice = b.retryAfter
 		case b.halted == "core quota headroom" && !b.quotaCurrent:
 			advice = "retry with a fresh core quota reading"
-		case b.halted == "core quota headroom" && b.remaining-b.limits.CoreReserve > b.projectedOutside(now):
+		case b.halted == "core quota headroom" && b.remaining > b.limits.CoreReserve:
 			advice = "the planned allowance is spent but core quota is available; retry now for a fresh allowance"
 		}
 		alerts = append(alerts, "fetching stopped: "+b.halted+"; "+advice)
 	}
+	coreOut, searchOut := b.project(counts)
+	return coreOut, searchOut, append(alerts, b.warnings...)
+}
+
+// project estimates when each quota runs out. It keeps the first warning, so
+// a quota window that resets during the pass cannot drop it. The caller holds b.mu.
+func (b *budget) project(counts map[string]int) (string, string) {
+	now := b.clock.Now()
 	coreOut, searchOut := "unavailable", "unavailable"
 	if b.quotaCurrent {
 		rate := float64(b.used) / max(now.Sub(b.reset.Add(-time.Hour)), time.Minute).Seconds()
@@ -443,16 +433,18 @@ func (b *budget) report(counts map[string]int) (string, string, []string) {
 		}
 		searchOut = quotaSignal(counts, "code_search", b.search.Remaining, b.search.Used, reset, b.searchObserved, rate)
 	}
-	if coreOut != "none" && coreOut != "unavailable" {
-		alerts = append(alerts, "core quota projected to run out at "+coreOut+", before its reset at "+formatUTC(b.reset)+"; lower Limits.CoreCalls, and check that nothing else uses the crawler's token")
+	for _, signal := range []struct{ name, at, reset string }{
+		{"core", coreOut, formatUTC(b.reset)}, {"code_search", searchOut, formatUTC(time.Unix(b.search.Reset, 0))},
+	} {
+		warned := slices.ContainsFunc(b.warnings, func(warning string) bool { return strings.HasPrefix(warning, signal.name+" ") })
+		if signal.at != "none" && signal.at != "unavailable" && !warned {
+			b.warnings = append(b.warnings, fmt.Sprintf("%s quota may run out at %s, before its reset at %s; the estimate includes every tool on this account, so check what else is using it", signal.name, signal.at, signal.reset))
+		}
 	}
-	if searchOut != "none" && searchOut != "unavailable" {
-		alerts = append(alerts, "code_search quota projected to run out at "+searchOut+", before its reset at "+formatUTC(time.Unix(b.search.Reset, 0))+"; lower Limits.SearchCalls and check the crawler account's usage")
-	}
-	return coreOut, searchOut, alerts
+	return coreOut, searchOut
 }
 
-// quotaSignal projects the dedicated crawler principal's observed usage.
+// quotaSignal provides account-wide estimates for the CLI report only.
 func quotaSignal(counts map[string]int, resource string, remaining, used int, reset, now time.Time, rate float64) string {
 	counts[resource+".remaining"] = remaining
 	counts[resource+".used"] = used

@@ -156,7 +156,7 @@ func TestRunRefusesSharedOrUnsupportedCredentials(t *testing.T) {
 			out := filepath.Join(directory, "catalog.json")
 			var stdout, stderr bytes.Buffer
 			exit := run(context.Background(), []string{"-prior", prior, "-out", out}, &fakeClock{now: fixtureNow}, github, &stdout, &stderr)
-			if exit != 1 || stdout.Len() != 0 || len(github.requests) != 0 || !strings.Contains(stderr.String(), "dedicated GitHub App installation") {
+			if exit != 1 || stdout.Len() != 0 || len(github.requests) != 0 || !strings.Contains(stderr.String(), "GitHub App installation") {
 				t.Fatalf("exit=%d stdout=%q stderr=%q requests=%d", exit, &stdout, &stderr, len(github.requests))
 			}
 			if _, err := os.Stat(out); !errors.Is(err, os.ErrNotExist) {
