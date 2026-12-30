@@ -257,6 +257,7 @@ func TestGrokSessionKeepsSavedNotice(t *testing.T) {
 		{"Grok with Cursor's hook", ".cursor", `{"session_id": "current"}`, []string{"CLAUDECODE=", "CURSOR_VERSION=3.9"}, false, ""},
 		{"Cursor in Grok", ".cursor", `{"session_id": "other"}`, []string{"CLAUDECODE=", "CURSOR_VERSION=3.9"}, true, ""},
 		{"Claude Code in Grok", ".claude", `{"session_id": "current"}`, []string{"CLAUDECODE=1", "CURSOR_VERSION="}, true, ""},
+		{"Copilot in Grok", ".claude", `{"session_id": "other"}`, []string{"CLAUDECODE=", "CURSOR_VERSION="}, true, ""},
 		{"Codex in Grok", ".codex", `{"session_id": "other"}`, []string{"CLAUDECODE=", "CURSOR_VERSION="}, true, ""},
 		{"malformed input", ".claude", `{`, []string{"CLAUDECODE=1", "CURSOR_VERSION="}, false, "Check the hook's JSON input."},
 		{"empty input", ".claude", "", []string{"CLAUDECODE=1", "CURSOR_VERSION="}, false, "Check the hook's JSON input."},
