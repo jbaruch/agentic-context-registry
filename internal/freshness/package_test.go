@@ -466,9 +466,43 @@ signal.pause()
 	installTestHook(t, root, "")
 	t.Setenv("ACR_BIN", "true")
 	out, err := exec.Command("/bin/bash", hook, "--policy", "install").CombinedOutput()
-	if err != nil || !strings.Contains(string(out), "Archive download cancelled") ||
-		!strings.Contains(string(out), " realize --project ") {
+	if err != nil || strings.Contains(string(out), "Archive download cancelled") ||
+		!strings.Contains(string(out), "timed out") || !strings.Contains(string(out), " realize --project ") {
 		t.Fatalf("session after interrupted install: %q, %v", out, err)
+	}
+}
+
+func TestDeferredInstallNoticeAfterProjectChanges(t *testing.T) {
+	for _, test := range []struct {
+		name, output, exit string
+		kept               bool
+	}{
+		{"applied then state write failed", "restart_required: Restart Codex.\nfreshness_state_unwritable: fix permissions", "1", true},
+		{"failed before applying", "freshness_update_failed: run acr install file:../old", "1", false},
+		{"hold advice only", "dependency_hold_resumable: resume example", "0", false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			root := t.TempDir()
+			hook := installTestHook(t, root, "")
+			child := filepath.Join(root, "acr")
+			install := "#!/usr/bin/env bash\nset -euo pipefail\nmkdir \"$4/.agents\"\necho lock > \"$4/.agents/registry.lock\"\necho '" + test.output + "'\nexit " + test.exit + "\n"
+			if err := os.WriteFile(child, []byte(install), 0755); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("ACR_STATE_HOME", t.TempDir())
+			t.Setenv("ACR_BIN", child)
+			deferSessionNotice(t, root, hook, "--policy", "install")
+			t.Setenv("ACR_BIN", "true")
+			out, err := exec.Command("/bin/bash", hook, "--policy", "install").CombinedOutput()
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, line := range strings.Split(test.output, "\n") {
+				if strings.Contains(string(out), line) != test.kept {
+					t.Errorf("next session kept %q = %t: %s", line, !test.kept, out)
+				}
+			}
+		})
 	}
 }
 
