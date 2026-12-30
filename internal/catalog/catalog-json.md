@@ -85,7 +85,8 @@ then, the report prints `code_search.run_out=unavailable`.
 The Website workflow passes the snapshot from `https://context.supply/catalog.json`
 as `-prior`. Only an HTTP 404 selects `-bootstrap`. A failed fetch, invalid
 prior or failed crawl stops the scheduled deployment. An empty result replaces
-the prior, because inconclusive checks keep their rows. Site-only deployments run
+the prior. An inconclusive check keeps its row and `checked_at`, so the row still
+expires seven days after it was verified. Site-only deployments run
 `acr-catalog -check FILE` before carrying forward the published bytes. See the
 [publishing instructions](../../website/development.md#publishing).
 
