@@ -22,6 +22,10 @@ type commandLine struct {
 // command inherits only options its own parser accepts. A retry keeps its operands.
 func RecoveryCommand(ctx context.Context, command Command, agents []string) string {
 	line, _ := ctx.Value(commandLineKey{}).(commandLine)
+	return line.recoveryCommand(command, agents)
+}
+
+func (line commandLine) recoveryCommand(command Command, agents []string) string {
 	args := []string{"acr", string(command)}
 	for _, agent := range agents {
 		args = append(args, "--agent", agent)

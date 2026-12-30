@@ -227,9 +227,9 @@ func (steps *Steps) Add(values ...string) {
 	}
 }
 
-// ShellQuote renders one literal POSIX shell argument.
+// ShellQuote renders one literal shell argument, including zsh's =command syntax.
 func ShellQuote(value string) string {
-	if value != "" && value[0] != '~' && value[0] != '#' && !strings.ContainsAny(value, " \t\r\n'\"\\$`;&|<>()*?[]{}!") {
+	if value != "" && !strings.ContainsRune("~#=", rune(value[0])) && !strings.ContainsAny(value, " \t\r\n'\"\\$`;&|<>()*?[]{}!") {
 		return value
 	}
 	return SingleQuote(value)

@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -90,13 +89,11 @@ type reviewResult struct {
 	reviewAnswer
 }
 
-var (
-	errInvalidResponse = errors.New("invalid Claude Code review response")
-	modelName          = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,99}$`)
-)
+var errInvalidResponse = errors.New("invalid Claude Code review response")
 
 func reviewOne(ctx context.Context, invocation cli.Invocation, runner reviewRunner, root *os.Root) (cli.Result, error) {
-	if root == nil {
+	singleSkill := root == nil
+	if singleSkill {
 		path, err := skillFile(invocation.ProjectDirectory, invocation.SkillPath)
 		if err != nil {
 			return cli.Result{}, skillReadError(invocation.SkillPath, err)
@@ -130,8 +127,12 @@ func reviewOne(ctx context.Context, invocation cli.Invocation, runner reviewRunn
 		if errors.Is(err, errInvalidResponse) {
 			return cli.Result{}, invalidReview(err)
 		}
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			return cli.Result{}, cli.Error{ExitCode: cli.ExitOperational, Code: "review_runner_unavailable", Cause: err, Actionable: true}.WithMessage("Claude Code review interrupted (%s)\nrerun when Claude Code is available", err)
+		if errors.Is(err, context.Canceled) {
+			return cli.Result{}, adviceRefusal(cli.ExitOperational, "review_runner_unavailable",
+				fmt.Sprintf("Claude Code review interrupted (%s)", err), "To score this skill, run the review again.", err)
+		}
+		if errors.Is(err, context.DeadlineExceeded) {
+			return cli.Result{}, cli.Error{ExitCode: cli.ExitOperational, Code: "review_runner_unavailable", Cause: err, Actionable: true}.WithMessage("Claude Code review interrupted (%s)", err)
 		}
 		return cli.Result{}, refusal(cli.ExitOperational, "review_runner_unavailable", err.Error(), err)
 	}
@@ -139,7 +140,7 @@ func reviewOne(ctx context.Context, invocation cli.Invocation, runner reviewRunn
 	if err != nil {
 		return cli.Result{}, invalidReview(err)
 	}
-	if !modelName.MatchString(model) {
+	if !reportedModel.MatchString(model) {
 		return cli.Result{}, invalidReview(errors.New("Claude Code did not identify the review model"))
 	}
 	out := reviewResult{

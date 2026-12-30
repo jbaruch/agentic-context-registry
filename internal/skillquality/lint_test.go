@@ -3,9 +3,11 @@ package skillquality
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -36,8 +38,8 @@ script: ../check.sh
 openai-extra: 9
 ---
 [package](../package.md) and [reference](ref%20with%20space.md?view#id)
-[absent](missing.md)
-`+"```text\n[example](missing.md)\n```\n"+`Ignore ![images](missing.png), [external](https://example.org/), [anchor](#sub).
+`+"[`scripts/run.sh`](missing.md) [`scripts/remote.sh`](https://example.org/run) ![`scripts/preview.sh`](preview.png)\n"+
+		"```text\n[example](missing.md)\n```\n"+`Ignore ![images](missing.png), [external](https://example.org/), [anchor](#sub).
 Ignore code `+"`[example](missing.md)`"+`, [reference][ref].
 [ref]: missing.md
 [present](100%%20complete.md) [also present](100%25%20complete.md) [absent](100%.md)
@@ -51,15 +53,15 @@ Ignore code `+"`[example](missing.md)`"+`, [reference][ref].
 			{"error", "missing_reference", "100%.md", 15},
 			{"not_checked", "outside_scope_script", "../check.sh", 1},
 		}
-		result, err := executeLint(cli.Invocation{ProjectDirectory: project, SkillPath: "demo"})
+		result, err := lintSkill(cli.Invocation{ProjectDirectory: project, SkillPath: "demo"}, nil, nil)
 		if err == nil || !reflect.DeepEqual(result.Value.(lintResult).Findings, want) {
 			t.Fatalf("lint = %+v, %v; want %+v", result.Value, err, want)
 		}
 	})
 	t.Run("package", func(t *testing.T) {
-		result, err := executeLint(cli.Invocation{
+		result, err := lintSkill(cli.Invocation{
 			ProjectDirectory: project, SkillPath: "demo/SKILL.md", SkillPackageRoot: ".", SkillMaxLines: 12,
-		})
+		}, nil, nil)
 		if err == nil {
 			t.Fatal("accepted missing reference and exceeded line limit")
 		}
@@ -99,7 +101,7 @@ func TestLintShapeAndLimits(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { root.Close() })
-			out := lint([]byte(tc.skill), root, ".", "demo", 0)
+			out := lint([]byte(tc.skill), root, root, ".", "demo", 0)
 			var codes []string
 			for _, f := range out.Findings {
 				codes = append(codes, f.Code)
@@ -146,6 +148,12 @@ func TestLintJSONAndRefusals(t *testing.T) {
 		{[]string{"lint", "demo", "--root", t.TempDir()}, 2, "usage", ""},
 		{[]string{"lint", "demo", "--max-lines", "0"}, 2, "usage", "--max-lines must be a positive integer"},
 		{[]string{"lint", "demo", "--runner", "claude"}, 2, "usage", "--runner is not supported by lint"},
+		{[]string{"review", "--model", "sonnet"}, 2, "usage", "--model requires --runner claude"},
+		{[]string{"review", "--runner", "claude", "--model=--help"}, 2, "usage", "invalid --model"},
+		{[]string{"review", "--runner", "claude", "--model", "a b"}, 2, "usage", "invalid --model"},
+		{[]string{"review", "--runner", "claude", "--model", strings.Repeat("é", 51)}, 2, "usage", "invalid --model"},
+		{[]string{"review", "--runner", "claude", "--model", "a\x1b"}, 2, "usage", "invalid --model"},
+		{[]string{"lint", "--model", "sonnet"}, 2, "usage", "--model is not supported by lint"},
 		{[]string{"review", "demo", "--runner", "/bin/sh"}, 2, "usage", "unsupported review runner"},
 		{[]string{"review", "demo", "--runner", "claude", "--root", "."}, 2, "usage", "--root is not supported by review"},
 	} {
@@ -157,5 +165,61 @@ func TestLintJSONAndRefusals(t *testing.T) {
 	writeFile(t, file, strings.Repeat("x", maxSkillBytes+1))
 	if exit := run("lint", file); exit != 1 || !strings.Contains(stderr.String(), "exceeds") {
 		t.Fatalf("oversized input %d: %q / %q", exit, &stdout, &stderr)
+	}
+}
+
+func TestLintInlinePaths(t *testing.T) {
+	project, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	skill := filepath.Join(project, "pkg", "demo")
+	file := filepath.Join(skill, "SKILL.md")
+	writeFile(t, filepath.Join(skill, "references", "local.md"), "local")
+	writeFile(t, filepath.Join(project, "scripts", "shared.sh"), "shared")
+	writeFile(t, filepath.Join(project, "pkg", "scripts", "shared.sh"), "shared")
+	body := "---\nname: demo\ndescription: Demo\n---\n" +
+		"See `./references/local.md` and `scripts/shared.sh`.\n" +
+		"Ignore `bash scripts/run`, `scripts/run --help`, `scripts/a b`, `scripts/*.py`, `references/<name>.md`, `scripts/../x`, `scripts/...`, `references/.../guide.md`.\n" +
+		"```sh\n`scripts/example`\n```\n"
+	writeFile(t, file, body)
+	runs := []struct {
+		args         []string
+		explicitRoot bool
+	}{
+		{[]string{"lint"}, false},
+		{[]string{"lint", "pkg/demo"}, false},
+		{[]string{"lint", "--root", "pkg"}, true},
+		{[]string{"lint", "pkg/demo", "--root", "pkg"}, true},
+	}
+	for _, run := range runs {
+		runQuality(t, application{}, project, 0, run.args...)
+	}
+
+	writeFile(t, filepath.Join(project, "references", "guide.md"), "outside explicit root")
+	writeFile(t, file, body+"Run `./scripts/missing.py`.\nSee `references/guide.md`.\nSee `references/api@v2.md`.\n")
+	for _, run := range runs {
+		_, stderr := runQuality(t, application{}, project, 1, run.args...)
+		pkg := project
+		if run.explicitRoot {
+			pkg = filepath.Join(project, "pkg")
+		}
+		checked := " (checked skill folder " + cli.DiagnosticToken(skill) + " and package root " + cli.DiagnosticToken(pkg) + ")"
+		if !strings.Contains(stderr, `line 10 [error] missing_reference: "./scripts/missing.py"`+checked) ||
+			strings.Contains(stderr, `line 11 [error] missing_reference: "references/guide.md"`) != run.explicitRoot ||
+			!strings.Contains(stderr, `line 12 [error] missing_reference: "references/api@v2.md"`) {
+			t.Fatalf("%v: %s", run.args, stderr)
+		}
+	}
+	_, stderr := runQuality(t, application{}, project, 1, "lint", "pkg/demo", "--root", "pkg", "--json")
+	var out struct {
+		Result lintResult `json:"result"`
+	}
+	if err := json.Unmarshal([]byte(stderr), &out); err != nil {
+		t.Fatal(err)
+	}
+	want := finding{"error", "missing_reference", "./scripts/missing.py (checked skill folder " + skill + " and package root " + filepath.Join(project, "pkg") + ")", 10}
+	if !slices.Contains(out.Result.Findings, want) {
+		t.Fatalf("missing search locations in JSON: %s", stderr)
 	}
 }
