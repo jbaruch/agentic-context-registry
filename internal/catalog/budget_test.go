@@ -536,6 +536,19 @@ func TestRunOutWarningSurvivesTheReset(t *testing.T) {
 	}
 }
 
+func TestOpeningRunOutWarningSurvivesAFailedRequest(t *testing.T) {
+	b := newBudget(&fakeClock{now: fixtureNow}, DefaultLimits())
+	b.plan(quota{Remaining: 1000, Used: 4000, Reset: fixtureNow.Add(15 * time.Minute).Unix()}, quota{})
+	if _, err := b.admit(context.Background(), "core"); err != nil {
+		t.Fatal(err)
+	}
+	// The request fails in transit, so no reading confirms the quota.
+	runOut, _, alerts := b.report(map[string]int{})
+	if runOut != "unavailable" || len(alerts) != 1 || !strings.HasPrefix(alerts[0], "core quota may run out at ") {
+		t.Fatalf("runOut=%s alerts=%q", runOut, alerts)
+	}
+}
+
 func TestSustainedSharedUseSlowsThePass(t *testing.T) {
 	clock := &fakeClock{now: fixtureNow}
 	b := newBudget(clock, DefaultLimits())

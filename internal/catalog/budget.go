@@ -105,6 +105,7 @@ func (b *budget) plan(core, search quota) {
 	b.used, b.quotaCurrent = core.Used, true
 	b.allowed = min(max(core.Remaining-b.limits.CoreReserve, 0), b.limits.CoreCalls)
 	b.pace(now)
+	b.project(map[string]int{})
 }
 
 // pace spreads the quota left above the reserve over the time to its reset,
