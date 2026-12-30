@@ -139,10 +139,10 @@ func CheckMissingLock(directory string) error {
 		return err
 	}
 	defer root.Close()
-	// A journal may still need to recover temporarily unreadable state. Check
-	// the receipt conservatively in that case and let recovery diagnose it.
+	// Unreadable state belongs to transaction recovery. A failed read does
+	// not establish that the ledger is missing.
 	state, _, stateErr := dependency.LoadRootStateFiles(root)
-	if stateErr == nil && len(state.Lock.Realization) != 0 {
+	if stateErr != nil || len(state.Lock.Realization) != 0 {
 		return nil
 	}
 	file, exists, err := realize.ReadRootStateFile(root, appliedPath)
