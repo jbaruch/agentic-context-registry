@@ -89,8 +89,17 @@ func (r *Runner) Run(ctx context.Context, args []string) int {
 			var cwd string
 			cwd, err = os.Getwd()
 			if err == nil {
-				// Resolve symlinks before collapsing any ".." in the caller's path.
-				original.project, err = filepath.EvalSymlinks(cwd + string(os.PathSeparator) + original.project)
+				// Local "../" paths join the caller's spelling, so keep it. Drop ".."
+				// only where that names the same directory, so a printed command
+				// still works after the caller's own directory is removed.
+				joined := cwd + string(os.PathSeparator) + original.project
+				original.project = joined
+				var selected os.FileInfo
+				if selected, err = os.Stat(joined); err == nil {
+					if cleaned, cleanErr := os.Stat(filepath.Clean(joined)); cleanErr == nil && os.SameFile(selected, cleaned) {
+						original.project = filepath.Clean(joined)
+					}
+				}
 			}
 		}
 		if err != nil {
