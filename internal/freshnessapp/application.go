@@ -79,10 +79,10 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 			Outdated: []dependency.OutdatedDependency{},
 			Notices:  []Notice{failureNotice(CodeStateUnwritable, root, policy)},
 		}
-		return cli.Result{Value: result, Notices: freshnessNotices(result.Notices), ExitCode: cli.ExitOperational}, nil
+		return cli.Result{Value: result, Notices: result.Notices, ExitCode: cli.ExitOperational}, nil
 	}
 	result, err := application.runner.Run(ctx, root, requested)
-	cliResult := cli.Result{PackageContents: result.contents, Value: result, Notices: freshnessNotices(result.Notices)}
+	cliResult := cli.Result{PackageContents: result.contents, Value: result, Notices: result.Notices}
 	if err == nil {
 		return cliResult, nil
 	}
@@ -92,12 +92,4 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 		return cliResult, nil
 	}
 	return cli.Result{}, err
-}
-
-func freshnessNotices(notices []Notice) []cli.Notice {
-	result := make([]cli.Notice, len(notices))
-	for index, notice := range notices {
-		result[index] = cli.Notice{Code: notice.Code, Message: notice.Message, TextMessage: notice.TextMessage}
-	}
-	return result
 }
