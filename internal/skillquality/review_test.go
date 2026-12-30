@@ -427,6 +427,13 @@ func TestConcisionRejectsInvalidSectionAdvice(t *testing.T) {
 	}
 }
 
+func TestReviewRejectsHugeExponent(t *testing.T) {
+	raw := strings.Replace(withClauses(`[{"line":2}]`), `"line":2`, `"line":1e2000000`, 1)
+	if _, _, err := parseReview([]byte(raw), normalizedLines([]byte(reviewSkill))); err == nil || !strings.Contains(err.Error(), "invalid field") {
+		t.Fatalf("huge exponent: %v", err)
+	}
+}
+
 func TestReviewReportsExtraProperties(t *testing.T) {
 	raw := strings.Replace(withClauses(`[{"line":2,"x\ny":"discarded"}]`), `"highest_value_change":`, `"end":1e999,"highest_value_change":`, 1)
 	answer, _, err := parseReview([]byte(raw), normalizedLines([]byte(reviewSkill)))
@@ -434,7 +441,9 @@ func TestReviewReportsExtraProperties(t *testing.T) {
 		t.Fatal(err)
 	}
 	rendered := renderReview(reviewResult{reviewAnswer: answer})
-	if !strings.Contains(rendered, `Ignored extra properties: "end", "x\ny"`) || strings.Contains(rendered, "discarded") {
+	if !slices.ContainsFunc(strings.Split(rendered, "\n"), func(line string) bool {
+		return strings.Contains(line, `"end"`) && strings.Contains(line, `"x\ny"`)
+	}) || strings.Contains(rendered, "discarded") {
 		t.Fatal(rendered)
 	}
 }

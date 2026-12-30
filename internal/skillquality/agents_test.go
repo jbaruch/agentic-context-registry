@@ -515,6 +515,7 @@ func TestReviewStopsBlockedGroup(t *testing.T) {
 		{"antigravity", `{"event":"step_update","step_update":{"subagent_info":{"subagents":[]}}}`, "tool"},
 		{"grok", `{"type":"tool_call"}`, "tool"},
 		{"copilot", `{"type":"assistant.message","data":{"toolRequests":[{"name":"read"}]}}`, "tool"},
+		{"copilot", `{"type":"session.error","data":{"message":"service interrupted"}}` + "'\nhead -c 3000000 /dev/zero | tr '\\0' ' '\n: '", "review failed"},
 	} {
 		t.Run(tc.runner+"/"+tc.failure, func(t *testing.T) {
 			t.Parallel()
