@@ -90,7 +90,7 @@ func hookInvocation(words []string) []string {
 			return words
 		}
 		for len(words) > 1 {
-			flag := words[0]
+			flag := inlineHookText(words[0])
 			if flag == "-u" || flag == "--unset" || flag == "-C" || flag == "--chdir" {
 				if len(words) < 3 {
 					return nil
@@ -349,7 +349,7 @@ func matchHookInputs(plan *migrate.FinalizePlan, raw, reason, cwd string, comput
 		installation := edit.Path == "tessl.json" && strings.Contains(command, ".tessl/")
 		keep := installation || state && (computed || binary) || strings.Contains(command, name) || mentionsStem(command, stem)
 		if !keep && !slices.ContainsFunc(patterns, func(pattern string) bool {
-			return patternUsesPath(pattern, strings.ToLower(edit.Path))
+			return patternUsesPath(pattern, strings.ToLower(edit.Path), edit.LinkTarget != "")
 		}) {
 			return false
 		}
@@ -369,21 +369,22 @@ func matchHookInputs(plan *migrate.FinalizePlan, raw, reason, cwd string, comput
 // A hyphen belongs to the token so --plugin does not name plugin.json.
 func mentionsStem(text, stem string) bool {
 	const boundaries = "}{\x00 ./\r\n\t=,;:|&()<>+!@#~"
-	for {
-		i := strings.Index(text, stem)
+	for offset := 0; offset < len(text); {
+		i := strings.Index(text[offset:], stem)
 		if i < 0 {
 			return false
 		}
+		i += offset
 		end := i + len(stem)
-		// The dash in a shell default such as ${base:-tessl} is an
-		// operator even though it is normally part of a flag or filename.
+		// Parameter defaults may repeat the stem in the variable name.
 		fallback := i > 0 && text[i-1] == '-' && strings.LastIndex(text[:i], "${") > strings.LastIndexByte(text[:i], '}')
 		if (i == 0 || fallback || strings.IndexByte(boundaries, text[i-1]) >= 0) &&
 			(end == len(text) || strings.IndexByte(boundaries, text[end]) >= 0) {
 			return true
 		}
-		text = text[end:]
+		offset = end
 	}
+	return false
 }
 
 // A native link is itself an input when a hook globs a file below it.
@@ -463,10 +464,13 @@ func nativeInputPatterns(command, cwd string) []string {
 	}
 }
 
-func patternUsesPath(pattern, filename string) bool {
+func patternUsesPath(pattern, filename string, link bool) bool {
 	for pattern != "." && pattern != "/" {
 		if matched, err := path.Match(pattern, filename); err == nil && matched {
 			return true
+		}
+		if !link { // Only a link can be traversed to reach another file.
+			break
 		}
 		pattern = path.Dir(pattern)
 	}
@@ -481,7 +485,7 @@ const hookFragment = `'[^']*'|"(?:\\.|[^"\\])*"|\\.|[^\s'"\\;&|()<>]`
 
 var hookWords = regexp.MustCompile("(?:" + hookFragment + ")+")
 var shellInterpreter = regexp.MustCompile(`(?:^|/)(?:ba|da|z|k|a)?sh$`)
-var shellCommentOrWord = regexp.MustCompile(`#[^\n]*|<<-?[ \t]*(?:'[^'\n]+'|"[^"\n]+"|[a-zA-Z0-9_]+)|` + hookWords.String())
+var shellCommentOrWord = regexp.MustCompile(`#[^\n]*|<<-?[ \t]*` + hookWords.String() + "|" + hookWords.String())
 var hookFragments = regexp.MustCompile(hookFragment)
 
 var inlineHookEscapes = strings.NewReplacer(`\\`, `\`, `\"`, `"`)
@@ -533,7 +537,11 @@ func shellInputText(source string) string {
 			end := min(len(source), len(line)+1)
 			kept.WriteString(source[:end])
 			source = source[end:]
-			if strings.TrimLeft(strings.TrimSuffix(line, "\r"), "\t") == delimiter {
+			line = strings.TrimSuffix(line, "\r")
+			if strings.HasPrefix(token, "<<-") {
+				line = strings.TrimLeft(line, "\t")
+			}
+			if line == delimiter {
 				break
 			}
 		}
@@ -584,8 +592,25 @@ func inspectHookInputs(snapshot adapter.Snapshot, plan *migrate.FinalizePlan, co
 		retainHookInputs(plan, command, reason, cwd)
 		words = hookWords.FindAllString(command, -1)
 	}
-	if !generated {
-		words = hookInvocation(words)
+	// Unwrapping identifies the interpreter. The wrapper may itself be a
+	// project file, so keep the original words for the snapshot probes.
+	program := hookInvocation(words)
+	script := ""
+	if len(program) > 1 && shellInterpreter.MatchString(inlineHookText(program[0])) {
+		for _, option := range program[1:] {
+			word := inlineHookText(option)
+			if word == "--" {
+				continue
+			}
+			if !strings.HasPrefix(word, "-") {
+				script = word
+				break
+			}
+			// The c in --norc is not a short option.
+			if !strings.HasPrefix(word, "--") && strings.Contains(word, "c") {
+				break
+			}
+		}
 	}
 	// A quoted inline command (e.g. sh -c 'sh scripts/check.sh') can name
 	// a project file. Probe its words too, without following another script.
@@ -594,27 +619,12 @@ func inspectHookInputs(snapshot adapter.Snapshot, plan *migrate.FinalizePlan, co
 			words = append(words, hookWords.FindAllString(inner, -1)...)
 		}
 	}
-	// Only the first script operand belongs to the interpreter. Arguments
-	// after sh -c include a caller-chosen $0 which may also be named sh.
-	executable := ""
-	for i, word := range words {
-		word = inlineHookText(word)
-		if strings.HasPrefix(word, "-") {
-			if _, value, inline := strings.Cut(word, "="); inline {
-				word = value
+	for _, word := range words {
+		name := inlineHookText(word)
+		if strings.HasPrefix(name, "-") {
+			if _, value, inline := strings.Cut(name, "="); inline {
+				name = value
 			}
-		}
-		name := word
-		operand := executable
-		switch {
-		case i == 0:
-			executable = name
-		case strings.HasPrefix(word, "-"):
-			if strings.Contains(strings.TrimPrefix(word, "-"), "c") && shellInterpreter.MatchString(executable) {
-				executable = ""
-			}
-		default:
-			executable = ""
 		}
 		if name == "cd" || name == "pushd" || name == "popd" {
 			retainHookInputs(plan, "$", reason+" (hook changes directory)", cwd)
@@ -693,7 +703,7 @@ func inspectHookInputs(snapshot adapter.Snapshot, plan *migrate.FinalizePlan, co
 			if !runtime {
 				content := string(file.Content)
 				extension := path.Ext(name)
-				shellFile := shellInterpreter.MatchString(operand) || extension == ".sh" || extension == ".bash" || extension == ".zsh" || extension == ".ksh"
+				shellFile := word == script || extension == ".sh" || extension == ".bash" || extension == ".zsh" || extension == ".ksh"
 				if shellFile {
 					content = shellInputText(content)
 				}

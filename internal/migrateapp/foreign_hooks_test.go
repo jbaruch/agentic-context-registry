@@ -444,6 +444,9 @@ func TestFinalizeKeepsScriptInputs(t *testing.T) {
 	for _, tc := range []struct{ name, handler string }{
 		{"adjacent quotes", `"command":"sh 'scripts/QA checks/''report-deps.sh'"`},
 		{"mixed quotes", `"command":"sh scripts/'QA checks'/report-deps.sh"`},
+		{"local env", `"command":"./scripts/env check"`},
+		{"repeated stem", `"command":"sh scripts/report-deps.sh"`},
+		{"long delimiter", `"command":"sh scripts/report-deps.sh"`},
 		{"parameter default", `"command":"sh scripts/report-deps.sh"`},
 		{"unset default", `"command":"sh scripts/report-deps.sh"`},
 		{"here document", `"command":"sh scripts/report-deps.sh"`},
@@ -473,6 +476,15 @@ func TestFinalizeKeepsScriptInputs(t *testing.T) {
 			body := "cat tessl.json\nsh scripts/deeper.sh\n"
 			if tc.name == "concatenated manifest" {
 				body = "print(open('tessl'+'.json').read())\n"
+			}
+			if tc.name == "local env" {
+				script = "scripts/env"
+			}
+			if tc.name == "repeated stem" {
+				body = "cat \"${tessl_base:-tessl}.json\"\n"
+			}
+			if tc.name == "long delimiter" {
+				body = "cat <<END-REPORT\nEND\n# Manifest: $(cat tessl.json)\nEND-REPORT\n"
 			}
 			if tc.name == "parameter default" {
 				body = "cat \"${base:-tessl}.json\"\n"
@@ -759,7 +771,7 @@ func TestFinalizeKeepsDirectoryEntryPointInputs(t *testing.T) {
 }
 
 func TestFinalizeComputedScriptStillRetiresNativeSkills(t *testing.T) {
-	for _, input := range []string{"echo $PWD", "git ls-files -- backup/'.claude/skills/*/SKILL.md'", "git ls-files -- backup/key='.claude/skills/*/SKILL.md'", "prettier src/*.js", "cd src && prettier *.js", "[ -f package.json ] && npm test", "cd src && npm test", "input=$(cat); echo $input", `case "$1" in *) exit 0 ;; esac`, "/* formatting */", "a * b", "# Expected layout: */*/*\necho done", "# Old location: .claude/skills/tessl__review/SKILL.md\necho done", "echo done # links: */*/*", "# Ready?", "data = {'key': 1}"} {
+	for _, input := range []string{"echo $PWD", "git ls-files -- backup/'.claude/skills/*/SKILL.md'", "git ls-files -- backup/key='.claude/skills/*/SKILL.md'", "prettier src/*.js", "prettier --check '**/*.ts'", "gofmt -l */*.go", "cd src && prettier *.js", "[ -f package.json ] && npm test", "cd src && npm test", "input=$(cat); echo $input", `case "$1" in *) exit 0 ;; esac`, "/* formatting */", "a * b", "# Expected layout: */*/*\necho done", "# Old location: .claude/skills/tessl__review/SKILL.md\necho done", "echo done # links: */*/*", "# Ready?", "data = {'key': 1}"} {
 		t.Run(input, func(t *testing.T) {
 			root := writeUnmappedConsumer(t)
 			writeProjectFile(t, root, "scripts/lint.sh", input+"\n")
@@ -846,7 +858,7 @@ func TestFinalizeChecksBinarySkillInputs(t *testing.T) {
 }
 
 func TestFinalizeProtectsSkillLinksUsedByHooks(t *testing.T) {
-	for _, input := range []string{"cd .claude/skills && echo action=cd && cat */SKILL.md", "sh scripts/lint.sh", "sh scripts/review.sh", "sh scripts/lint", "env sh scripts/lint", "sh scripts/notice.sh", "sh scripts/expand.sh", "split arguments", "sh -c 'exec node \"$@\"' sh scripts/audit.cjs", "node scripts/audit.cjs", "python3 scripts/audit.py", "sh -c " + adapter.SingleQuote("cd .claude/skills && echo 'Checking skills' && cat */SKILL.md"), "cat tessl__review", "cat .claude/skills/tessl__*/SKILL.md", "cd .claude/skills && cat tessl__*/SKILL.md", "cd .claude/skills && cat */SKILL.md", "sh -c 'cd .claude/skills && cat */SKILL.md'", "cd .claude/skills && sh -c 'cat */SKILL.md'", "cd .claude && sh -c 'cat \"$CLAUDE_PROJECT_DIR\"/.claude/skills/*/SKILL.md'", "cd -- .claude/skills && cat */SKILL.md", "cd -P .claude/skills && cat */SKILL.md", "cd -- -tools && cd ../.claude/skills && cat */SKILL.md", "cd -- -tools && (cd src && npm test) && cat ../.claude/skills/*/SKILL.md", "(cd .claude/skills && echo '1) Checking skills' && cat */SKILL.md)", "cd -L .claude/skills && cat */SKILL.md", "cd .claude && cat skills/*/SKILL.md", "cd .claude/skills/tessl__* && cat SKILL.md", "(cd src && npm test) && cat .claude/skills/*/SKILL.md"} {
+	for _, input := range []string{"cd .claude/skills && echo action=cd && cat */SKILL.md", "sh scripts/lint.sh", "sh scripts/review.sh", "sh scripts/lint", "env sh scripts/lint", "bash flags", "env options", "sh scripts/notice.sh", "sh scripts/expand.sh", "split arguments", "sh -c 'exec node \"$@\"' sh scripts/audit.cjs", "node scripts/audit.cjs", "python3 scripts/audit.py", "sh -c " + adapter.SingleQuote("cd .claude/skills && echo 'Checking skills' && cat */SKILL.md"), "cat tessl__review", "cat .claude/skills/tessl__*/SKILL.md", "cd .claude/skills && cat tessl__*/SKILL.md", "cd .claude/skills && cat */SKILL.md", "sh -c 'cd .claude/skills && cat */SKILL.md'", "cd .claude/skills && sh -c 'cat */SKILL.md'", "cd .claude && sh -c 'cat \"$CLAUDE_PROJECT_DIR\"/.claude/skills/*/SKILL.md'", "cd -- .claude/skills && cat */SKILL.md", "cd -P .claude/skills && cat */SKILL.md", "cd -- -tools && cd ../.claude/skills && cat */SKILL.md", "cd -- -tools && (cd src && npm test) && cat ../.claude/skills/*/SKILL.md", "(cd .claude/skills && echo '1) Checking skills' && cat */SKILL.md)", "cd -L .claude/skills && cat */SKILL.md", "cd .claude && cat skills/*/SKILL.md", "cd .claude/skills/tessl__* && cat SKILL.md", "(cd src && npm test) && cat .claude/skills/*/SKILL.md"} {
 		t.Run(input, func(t *testing.T) {
 			root := writeUnmappedConsumer(t)
 			if err := os.MkdirAll(filepath.Join(root, "-tools", "src"), 0755); err != nil {
@@ -864,7 +876,12 @@ func TestFinalizeProtectsSkillLinksUsedByHooks(t *testing.T) {
 				t.Fatal(err)
 			}
 			handler := `"command":` + string(encoded)
-			if input == "split arguments" {
+			switch input {
+			case "bash flags":
+				handler = `"command":"bash","args":["--norc","scripts/lint"]`
+			case "env options":
+				handler = `"command":"env","args":["-u","NODE_OPTIONS","sh","scripts/lint"]`
+			case "split arguments":
 				handler = `"command":"sh","args":["-c","exec node \"$@\"","sh","scripts/audit.cjs"]`
 			}
 			writeProjectFile(t, root, ".claude/settings.local.json", `{"hooks":{"Stop":[{"hooks":[{"type":"command",`+handler+`}]}]}}`)
