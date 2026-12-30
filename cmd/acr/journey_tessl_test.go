@@ -743,14 +743,21 @@ func TestCLIUninstallWithMultipleMissingTesslPins(t *testing.T) {
 	}
 }
 
-func TestCLITesslMixedPins(t *testing.T) {
+func newTwoTesslRegistry(t *testing.T) *tesslJourneyRegistry {
+	t.Helper()
 	registry := newTesslJourneyRegistry(t)
-	registry.pages[""] = tesslStablePage("1.2.3")
 	files := tesslJourneyFiles()
 	for i := range 2 {
 		files[i].body = strings.ReplaceAll(files[i].body, "acme/demo", "acme/other")
 	}
 	registry.other = ffaArchive(t, files)
+	return registry
+}
+
+func TestCLITesslMixedPins(t *testing.T) {
+	registry := newTwoTesslRegistry(t)
+	registry.pages[""] = tesslStablePage("1.2.3")
+	t.Chdir(t.TempDir())
 	project := newJourneyProject(t, nil)
 	reverify2Put(t, project.root, dependency.ProjectFilename, "schemaVersion: 12\nagents: [codex]\nfreshness: install\ndependencies:\n  - source: tessl:acme/demo\n    requested: latest\n  - source: tessl:acme/other\n    requested: 1.2.3\n", 0o644)
 	before := project.snapshot()
@@ -758,7 +765,6 @@ func TestCLITesslMixedPins(t *testing.T) {
 		args    []string
 		missing string
 	}{
-		{[]string{"install"}, "tessl:acme/other@1.2.3"},
 		{[]string{"install", "tessl:acme/other@1.2.3", "--if-missing"}, "tessl:acme/other@1.2.3"},
 		{[]string{"update", "tessl:acme/other"}, "tessl:acme/demo@latest"},
 	} {
@@ -771,5 +777,39 @@ func TestCLITesslMixedPins(t *testing.T) {
 	state := loadJourneyState(t, project)
 	if journeyLock(t, state, tesslFixtureSource).Requested != "latest" || journeyLock(t, state, "tessl:acme/other").Requested != "1.2.3" {
 		t.Fatalf("unexpected mixed pins: %+v", state.Lock)
+	}
+}
+
+func TestCLITesslInstallMissingExactPins(t *testing.T) {
+	t.Chdir(t.TempDir())
+	for _, policy := range []string{"install", "none", "outdated"} {
+		t.Run(policy, func(t *testing.T) {
+			newTwoTesslRegistry(t)
+			project := newJourneyProject(t, nil)
+			reverify2Put(t, project.root, dependency.ProjectFilename, "schemaVersion: 12\nagents: [codex]\nfreshness: "+policy+"\ndependencies:\n  - source: tessl:acme/demo\n    requested: 1.2.3\n  - source: tessl:acme/other\n    requested: 1.2.3\n", 0o644)
+			if policy != "install" {
+				for accepted := 1; accepted <= 2; accepted++ {
+					out := project.run(cli.ExitOperational, "install").output()
+					command := printedTesslInstall(t, out)
+					output, exit := runPrintedRepair(t, project.composedClient(), command)
+					if exit != 0 {
+						t.Fatal(output)
+					}
+					if accepted == 1 && !strings.Contains(output, cli.ProjectCommand(project.root, "acr", "install")) {
+						t.Fatal(output)
+					}
+					if got := len(loadJourneyState(t, project).Lock.Dependencies); got != accepted {
+						t.Fatalf("accepted %d packages, locked %d", accepted, got)
+					}
+				}
+			}
+			project.run(0, "install")
+			state := loadJourneyState(t, project)
+			for _, source := range []string{tesslFixtureSource, "tessl:acme/other"} {
+				if row := journeyLock(t, state, source); row.PackageVersion != "1.2.3" || row.ContentHash == "" {
+					t.Fatalf("missing exact pin: %+v", row)
+				}
+			}
+		})
 	}
 }

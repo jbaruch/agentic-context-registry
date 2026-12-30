@@ -216,7 +216,7 @@ func (project Project) SchemaUpgradeCommands(directory string) []string {
 	slices.Sort(paths)
 	var commands []string
 	for _, path := range paths {
-		commands = append(commands, cli.ProjectCommand(directory, "acr", "install", localInstallArgument(path), "--lock-only"))
+		commands = append(commands, (Declaration{Path: path}).authorizeCommand(directory))
 	}
 	return append(commands, cli.ProjectCommand(directory, "acr", "install"))
 }

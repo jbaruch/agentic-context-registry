@@ -19,7 +19,7 @@ array element, or a `null` or missing field is corrupt.
 | --- | --- |
 | `schema_version` | Integer `1`. Any other value is unsupported. |
 | `generated_at` | Whole-second UTC RFC 3339 time of the pass, such as `2026-12-24T03:17:00Z`. |
-| `partial` | Required boolean. True when the pass skipped work, deferred an inconclusive read, read truncated or incomplete search results, or omitted rows to fit the size limit. Refresh carries a prior true value forward because checking the surviving rows cannot rule out earlier omissions. |
+| `partial` | Required boolean. True when the pass skipped work, deferred an inconclusive read, read truncated or incomplete search results, or omitted rows to fit the size limit. Each pass reports only its own work. Previously omitted rows stay unlisted until rediscovered and verified. |
 | `plugins` | Array of plugin rows sorted by `source`, unique. May be empty. |
 
 Each plugin row is one fully verified latest stable GitHub Release. An
@@ -61,8 +61,8 @@ must still:
   The filter above is defence in depth, not sanitization.
 
 Set `ACR_CATALOG_TOKEN` to a read-only token for a dedicated GitHub App
-installation or a fine-grained token on a crawler-only account with read access to
-public contents. A separate account isolates the quota. When using an installation
+installation or a fine-grained token with read access to public repositories.
+GitHub counts quota per account, so a personal token shares its owner's quota. When using an installation
 token in Actions, bind `GITHUB_TOKEN` to `${{ github.token }}` so the crawler
 can reject the job token.
 The pass report's `core.used` includes all use of that principal in the current

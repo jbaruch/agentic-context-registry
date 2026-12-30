@@ -30,7 +30,7 @@ func realizeAfterJourneys() []journeyCase {
 }
 
 func realizeFollowUp(project *journeyProject) string {
-	return "Run 'acr realize --project '" + project.root + "'' to materialize locked artifacts"
+	return "Run `acr realize --project '" + project.root + "'` to materialize locked artifacts"
 }
 
 func journeyInstallRealizes(t *testing.T) int {
