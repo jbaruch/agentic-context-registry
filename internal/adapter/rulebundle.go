@@ -150,7 +150,7 @@ func (coordinator *Coordinator) buildRuleBundles(ctx context.Context, project Sn
 		}
 		if host == "AGENTS.md" && planned["claude-code"] && !selected["claude-code"] &&
 			(planned["cursor"] || planned["grok"] || planned["copilot"]) {
-			if err := checkRetainedClaudeRules(project, coordinator.carried, coordinator.compiler, packages, planned["grok"] || planned["copilot"]); err != nil {
+			if err := checkRetainedClaudeRules(project, coordinator.carried, coordinator.compiler, packages); err != nil {
 				return nil, err
 			}
 		}
@@ -234,7 +234,7 @@ func (coordinator *Coordinator) buildRuleBundles(ctx context.Context, project Sn
 	return result, nil
 }
 
-func checkRetainedClaudeRules(project Snapshot, carried realize.Ledger, compiler SharedCompiler, packages []Package, readsNested bool) error {
+func checkRetainedClaudeRules(project Snapshot, carried realize.Ledger, compiler SharedCompiler, packages []Package) error {
 	active := map[string]bool{}
 	for _, pkg := range packages {
 		if len(pkg.Manifest.Artifacts.Rules) != 0 {
@@ -244,10 +244,6 @@ func checkRetainedClaudeRules(project Snapshot, carried realize.Ledger, compiler
 	refusal := &RetainedRuleError{Adapter: "claude-code"}
 	seen := map[string]bool{}
 	for _, candidate := range []string{"CLAUDE.md", ".claude/CLAUDE.md"} {
-		triggersConflict := candidate == "CLAUDE.md" || readsNested
-		if !triggersConflict && refusal.Path == "" {
-			continue
-		}
 		file, alias, err := readRuleInstructionRoot(project, candidate)
 		if err == nil && alias != "" {
 			file, _, err = readRuleInstructionRoot(project, alias)
@@ -286,7 +282,7 @@ func checkRetainedClaudeRules(project Snapshot, carried realize.Ledger, compiler
 			}
 		}
 		for _, id := range ids {
-			if active[id] && triggersConflict {
+			if active[id] {
 				refusal.Path = host
 			}
 			if !recorded[id] {
@@ -427,22 +423,13 @@ func planRuleHosts(project Snapshot, planned map[string]bool, compiler SharedCom
 		}
 	}
 	if planned["codex"] {
-		if candidates != nil {
-			override, _, err := readRuleInstructionRoot(project, "AGENTS.override.md")
-			if err != nil && !errors.Is(err, fs.ErrNotExist) {
-				return nil, err
-			}
-			if len(override.Content) > 0 {
-				return nil, fmt.Errorf("move AGENTS.override.md instructions to AGENTS.source.md and remove the override so Codex loads AGENTS.md")
-			}
-		}
 		codexRoots, err := existingInstructionRoots(project, []string{"AGENTS.override.md", "AGENTS.md"}, "AGENTS.md")
 		if err != nil {
 			return nil, err
 		}
 		codexHost = codexRoots[0]
-		if candidates != nil {
-			codexHost = "AGENTS.md" // Source mode leaves an empty override untouched.
+		if candidates != nil && strings.EqualFold(codexHost, "AGENTS.override.md") {
+			return nil, fmt.Errorf("%s hides AGENTS.md from Codex. Preserve any override instructions in AGENTS.source.md and remove %s", codexHost, codexHost)
 		}
 		roots = append(roots, instructionRoot{adapterID: "codex", path: codexHost})
 	}
@@ -551,6 +538,11 @@ func planRuleHosts(project Snapshot, planned map[string]bool, compiler SharedCom
 				break
 			}
 		}
+		// Cursor also discovers the nested Claude host. Share AGENTS.md
+		// through a root import and leave the nested notes in place.
+		if planned["cursor"] && host == ".claude/CLAUDE.md" && slices.Equal(claudeRoots, []string{host}) {
+			host, forward = "AGENTS.md", true
+		}
 		roots = append(roots, instructionRoot{"claude-code", host})
 	}
 	groups := groupInstructionRoots(roots)
@@ -622,28 +614,11 @@ func readRuleInstructionRoot(project Snapshot, candidate string) (ObservedFile, 
 }
 
 func existingInstructionRoots(project Snapshot, candidates []string, fallback string) ([]string, error) {
-	var roots []string
-	for _, candidate := range candidates {
-		observed, alias, err := readRuleInstructionRoot(project, candidate)
-		if err != nil {
-			if errors.Is(err, fs.ErrNotExist) {
-				continue
-			}
-			return nil, fmt.Errorf("inspect instruction root %q: %w", candidate, err)
-		}
-		if alias != "" {
-			// Classification already resolved the link. Only its destination
-			// becomes a root; the symlink remains untouched.
-			observed.Path = alias
-		} else if !observed.Mode.IsRegular() {
-			continue
-		}
-		roots = append(roots, observed.Path)
+	roots, err := instructionFiles(project, candidates)
+	if err == nil && len(roots) == 0 {
+		return []string{fallback}, nil
 	}
-	if len(roots) == 0 {
-		roots = []string{fallback}
-	}
-	return roots, nil
+	return roots, err
 }
 
 func groupInstructionRoots(roots []instructionRoot) [][]instructionRoot {

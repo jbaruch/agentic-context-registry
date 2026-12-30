@@ -576,18 +576,6 @@ func TestCursorUsesNativeRulesAcrossSubsets(t *testing.T) {
 	}
 }
 
-func TestCursorClaudeGrokShareOneRuleHost(t *testing.T) {
-	root, _, app := uninstallFixture(t, []string{"claude-code", "cursor", "grok"}, firstSource)
-	writeFixture(t, filepath.Join(root, "CLAUDE.md"), []byte("Claude notes\n"), 0644)
-
-	if _, err := app.service.Run(isolatedSkillContext(t), root, nil, realize.ModeApply); err != nil {
-		t.Fatal(err)
-	}
-	if countIn(t, root, []string{"AGENTS.md", "CLAUDE.md", ".cursor/rules"}, "# Guidance from") != 1 {
-		t.Fatal("expected one shared rule body")
-	}
-}
-
 func TestCursorSubsetRefreshesCLIWithDesktopImportsOff(t *testing.T) {
 	adaptertest.DisableCursorImports(t)
 	root, loader, service := sharedSkillFixture(t, []string{"codex", "cursor"}, false, firstSource)
@@ -1868,11 +1856,26 @@ func TestClaudeImportUsesRetainedRuleOwner(t *testing.T) {
 	}
 }
 
+// Rule hosts from v0.25.0 installs with each reader selected alone. A, C, N
+// and O are AGENTS.md, CLAUDE.md, .claude/CLAUDE.md and AGENTS.override.md.
+// M is native MDC, and R is a refusal. Codex read O in the last row.
+//
+//	Layout        Claude  Codex  Cursor  Antigravity  Grok  Copilot
+//	none, A       C       A      M       R            A     A
+//	C             C       A      M       R            C     A
+//	N             N       A      M       R            N     A
+//	A + C         C       A      M       R            A     A
+//	A + N         N       A      M       R            A     A
+//	C links to A  A       A      M       R            A     A
+//	C imports A   A       A      M       R            A     A
+//	A + O         C       A+O    M       R            A     A
 func TestNativeRuleDeliveryAcrossLayouts(t *testing.T) {
 	const agents, override = "AGENTS.md", "AGENTS.override.md"
 	const claude, nested = "CLAUDE.md", ".claude/CLAUDE.md"
 	layouts := map[string]map[string]string{
 		"empty":                          {},
+		"root Claude imports AGENTS.md":  {claude: "@AGENTS.md\n", agents: "Notes\n"},
+		"root Claude links to AGENTS.md": {agents: "Notes\n"},
 		"override imports root":          {override: "@AGENTS.md\n", agents: "Notes\n"},
 		"root imports guide":             {agents: "@guide.md\n", "guide.md": "Notes\n"},
 		"Claude roots import same guide": {claude: "@guide.md\n", nested: "@../guide.md\n", "guide.md": "Notes\n"},
@@ -1899,13 +1902,21 @@ func TestNativeRuleDeliveryAcrossLayouts(t *testing.T) {
 			}
 		}
 	}
+	for _, layout := range []string{"empty", agents, claude, nested, agents + "+" + claude, agents + "+" + nested, "root Claude imports AGENTS.md", "root Claude links to AGENTS.md"} {
+		t.Run("all six/"+layout, func(t *testing.T) { testNativeRuleDelivery(t, sixAgents, layout, layouts[layout]) })
+	}
 	for _, tc := range []struct {
 		name   string
 		agents []string
 		files  map[string]string
 	}{
+		{"nested Claude imports guide", []string{"claude-code", "cursor"}, map[string]string{nested: "@../guide.md\n", "guide.md": "Personal notes\n"}},
+		{"Claude Cursor and Grok beside notes", []string{"claude-code", "cursor", "grok"}, map[string]string{claude: "Claude notes\n"}},
 		{"project source with independent notes", sixAgents, map[string]string{
 			"AGENTS.source.md": committedProjectText, nested: "Personal notes\n",
+		}},
+		{"empty override hides project source", sixAgents, map[string]string{
+			"AGENTS.source.md": committedProjectText, override: "",
 		}},
 		{"project source with nested import", sixAgents, map[string]string{
 			"AGENTS.source.md": committedProjectText, nested: "@../AGENTS.md\n",
@@ -1937,10 +1948,23 @@ func testNativeRuleDelivery(t *testing.T, selected []string, layout string, file
 	for file, content := range files {
 		writeFixture(t, filepath.Join(root, file), []byte(content), 0644)
 	}
+	if layout == "root Claude links to AGENTS.md" {
+		if err := os.Symlink(agents, filepath.Join(root, claude)); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if files["AGENTS.source.md"] != "" {
 		initRepository(t, root)
 	}
 	service := NewService(fixtureLoader{root: pkg, manifest: value})
+	if layout == "empty override hides project source" {
+		before := hashProjectTree(t, root)
+		_, err := service.Run(isolatedSkillContext(t), root, nil, realize.ModeApply)
+		if err == nil || !strings.Contains(err.Error(), "remove AGENTS.override.md") || !reflect.DeepEqual(before, hashProjectTree(t, root)) {
+			t.Fatalf("expected an actionable refusal without writes, got %v", err)
+		}
+		return
+	}
 	_, err := service.Run(isolatedSkillContext(t), root, nil, realize.ModeApply)
 	if layout == "two mandatory imports" {
 		if err == nil || !strings.Contains(err.Error(), "Keep a Claude import of only one rule host") {
@@ -1957,6 +1981,11 @@ func testNativeRuleDelivery(t *testing.T, selected []string, layout string, file
 	}
 	if err != nil {
 		t.Fatal(err)
+	}
+	if layout == "root Claude links to AGENTS.md" {
+		if target, err := os.Readlink(filepath.Join(root, claude)); err != nil || target != agents {
+			t.Fatalf("Claude link after realization = %q, %v", target, err)
+		}
 	}
 	if files["AGENTS.source.md"] != "" && string(readProjectFile(t, root, nested)) != files[nested] {
 		t.Fatal("realization changed the nested Claude instructions")
@@ -1984,7 +2013,7 @@ func testNativeRuleDelivery(t *testing.T, selected []string, layout string, file
 				}
 			}
 		case "codex":
-			if files[override] != "" {
+			if _, exists := files[override]; exists {
 				hosts = []string{override}
 			}
 		case "grok":
@@ -1992,7 +2021,11 @@ func testNativeRuleDelivery(t *testing.T, selected []string, layout string, file
 		case "copilot":
 			hosts = []string{agents, claude, nested, ".github/copilot-instructions.md"}
 		case "cursor":
-			hosts = []string{agents, claude, ".cursor/rules"}
+			hosts = []string{agents, claude, nested, ".cursor/rules"}
+		}
+		if layout == "root Claude links to AGENTS.md" && slices.Contains(hosts, claude) && slices.Contains(hosts, agents) {
+			// Native discovery reads the target of these two names once.
+			hosts = slices.DeleteFunc(slices.Clone(hosts), func(name string) bool { return name == claude })
 		}
 		for _, marker := range []string{"rule-marker-always", "rule-marker-scoped"} {
 			if n := countIn(t, root, hosts, marker); n != 1 {
@@ -2007,8 +2040,7 @@ func testNativeRuleDelivery(t *testing.T, selected []string, layout string, file
 	if first == last && first == "codex" && files[override] != "" && countIn(t, root, []string{agents}, "rule-marker-") != 0 {
 		t.Error("Codex wrote package rules in its shadowed AGENTS.md")
 	}
-	if last == "cursor" && (first == "cursor" || first == "codex" && files[override] != "" ||
-		first == "claude-code" && files[nested] == "Notes\n" && files[claude] == "") {
+	if last == "cursor" && (first == "cursor" || first == "codex" && files[override] != "" || layout == "nested Claude imports guide") {
 		rule := readProjectFile(t, root, ".cursor/rules/acr__example__all-agents__scoped.mdc")
 		if !bytes.HasPrefix(rule, []byte("---\nglobs: [\"skills/**\"]\nalwaysApply: false\n---\n")) {
 			t.Errorf("scoped Cursor rule = %q", rule)
