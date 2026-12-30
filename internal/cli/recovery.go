@@ -42,7 +42,9 @@ func ReviewSelectionCommand(ctx context.Context, runner string) string {
 }
 
 func (line commandLine) withReviewRunner(runner string) string {
-	line.options = append([][]string{{"--runner", runner}}, line.options...)
+	if runner != "" {
+		line.options = append([][]string{{"--runner", runner}}, line.options...)
+	}
 	return line.recoveryCommand(CommandReview, nil)
 }
 

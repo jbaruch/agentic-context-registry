@@ -109,7 +109,7 @@ func (registration gitFenceRegistration) valid(common string) bool {
 
 func (fence gitExclusionFence) checkRepository(repo gitFenceRepository) error {
 	if repo.common != fence.Common || repo.info != fence.Info {
-		return diagnostic.WithAdvice(errors.New("Git exclusion fence belongs to a different repository or exclusion directory"), "preserve it and restore the original Git metadata before retrying")
+		return diagnostic.WithAdvice(errors.New("Git recovery record belongs to a different repository or exclusion directory"), "preserve it and restore the original Git metadata before retrying")
 	}
 	return nil
 }
@@ -218,7 +218,7 @@ const exclusionRetirementPrefix = ".retiring-exclusion-"
 
 const (
 	draftRetirementDetail = "draft retirement proof cannot certify durable rollback"
-	draftRetirementAdvice = "preserve the fence and any journal and refer it to the Factory judge"
+	draftRetirementAdvice = "preserve the recovery record and any journal and refer it to the Factory judge"
 )
 
 func fenceJournalExists(root *os.Root, name string) (bool, error) {
@@ -276,13 +276,18 @@ func (claim *gitExclusionClaim) decideFence(ctx context.Context, selected *os.Ro
 	if err := fence.checkRepository(repo); err != nil {
 		return claim.fenceBusy(original, err.Error()+". "+movedGitRecoveryGuidance)
 	}
-	owner, err := claim.fenceOwner(ctx, selected, fence, repo)
+	owner, worktree, err := claim.fenceOwner(ctx, selected, fence, repo)
 	if err != nil {
 		return busy(err)
 	}
 	if owner != nil {
+		ownerPath, survivor := claim.layout.project.path, ""
 		if owner != selected {
 			defer owner.Close()
+			ownerPath = fence.Project.Path
+			if repo.registration != fence.Registration {
+				survivor = claim.layout.project.path
+			}
 		}
 		pending, err := pendingFenceJournal(owner, fence.Journal)
 		if err != nil {
@@ -294,7 +299,7 @@ func (claim *gitExclusionClaim) decideFence(ctx context.Context, selected *os.Ro
 		}
 		switch {
 		case pending != "" && (fence.Retirement != "" || staged):
-			return claim.fenceBusy(original, "live journal contradicts retirement evidence", "preserve the journal and fence and restore the original records before retrying")
+			return claim.fenceBusy(original, "live journal contradicts retirement evidence", "preserve the journal and recovery record and restore the original records before retrying")
 		case pending != "":
 			if !reconcile && owner == selected && recoveryID == fence.Journal {
 				claim.hasJournal = true
@@ -303,15 +308,18 @@ func (claim *gitExclusionClaim) decideFence(ctx context.Context, selected *os.Ro
 			return claim.fenceBusy(original, pendingOwner+". In that project, run 'acr realize'")
 		case fence.draftRetirement && !staged:
 			return claim.fenceBusy(original, draftRetirementDetail, draftRetirementAdvice)
-		case fence.Retirement != "" || staged:
-			return claim.fenceBusy(original, "run 'acr prepare-exclusion' in the verified owning project before removing its worktree with Git")
+		case fence.Retirement != "" && !staged:
+			return claim.fenceBusy(original, "Already prepared. The linked worktree still exists.",
+				removalSteps(ownerPath, worktree, survivor, original.hash)...)
+		case staged:
+			return claim.fenceBusy(original, "Preparation was interrupted.", "run acr prepare-exclusion --project "+diagnostic.SingleQuote(ownerPath))
 		case reconcile:
 			return claim.fenceBusy(original, "the owning project is still live", "retry the interrupted mutating command only in the verified owning project")
 		default:
 			// Normal commit/rollback can have retired its journal
 			// before retiring its fence. Confirm and sync in the live owner.
 			if err := syncRootDirectory(owner, transactionDirectory); err != nil && !errors.Is(err, os.ErrNotExist) {
-				return busy(gitMetadata("sync the Git exclusion journal parent before releasing the fence", gitFence, "", err))
+				return busy(gitMetadata("sync the Git exclusion journal parent before releasing the recovery record", gitFence, "", err))
 			}
 			if err := verifyGitProject(owner); err != nil {
 				return busy(err)
@@ -334,7 +342,7 @@ func (claim *gitExclusionClaim) decideFence(ctx context.Context, selected *os.Ro
 	const registeredOwner = "use 'git worktree list' to locate the matching checkout and retry only in the verified owning project"
 	absent, err := fence.registrationAbsent(repo)
 	if err != nil {
-		return claim.fenceRefused(original, unverifiedRegistration, err, "preserve the journal and fence")
+		return claim.fenceRefused(original, unverifiedRegistration, err, "preserve the journal and recovery record")
 	}
 	if !absent {
 		if fence.Registration == (gitFenceRegistration{}) {
@@ -346,13 +354,13 @@ func (claim *gitExclusionClaim) decideFence(ctx context.Context, selected *os.Ro
 		return claim.fenceBusy(original, "the recorded Git registration still exists", registeredOwner)
 	}
 	if fence.Retirement == "" {
-		return claim.fenceBusy(original, "the recorded Git registration is absent and ACR has no terminal retirement proof", "preserve the journal and fence. Locate the matching checkout or, if possible, restore it and its Git metadata from a trustworthy backup. Retry the interrupted mutating command only in the verified owning project")
+		return claim.fenceBusy(original, "the recorded Git registration is absent and ACR has no terminal retirement proof", "preserve the journal and recovery record. Locate the matching checkout or, if possible, restore it and its Git metadata from a trustworthy backup. Retry the interrupted mutating command only in the verified owning project")
 	}
 	if !reconcile {
 		if _, err := claim.verifyFenceBefore(fence, false); err != nil {
 			return busy(err)
 		}
-		return claim.fenceBusy(original, "the owner was prepared and its Git registration is absent", fmt.Sprintf("run 'acr reconcile-exclusion %s' from this surviving worktree", original.hash))
+		return claim.fenceBusy(original, "Git removed the prepared worktree", "run "+reconcileCommand(original.hash, claim.layout.project.path))
 	}
 	before, err := claim.verifyFenceBefore(fence, true)
 	if err != nil {
@@ -373,7 +381,7 @@ func (claim *gitExclusionClaim) decideFence(ctx context.Context, selected *os.Ro
 	}
 	absent, err = fence.registrationAbsent(repo)
 	if err != nil {
-		return claim.fenceRefused(original, unverifiedRegistration, err, "preserve the journal and fence")
+		return claim.fenceRefused(original, unverifiedRegistration, err, "preserve the journal and recovery record")
 	}
 	if !absent {
 		return claim.fenceBusy(original, "the recorded Git registration reappeared", registeredOwner)
@@ -384,7 +392,7 @@ func (claim *gitExclusionClaim) decideFence(ctx context.Context, selected *os.Ro
 	}
 	for i := range before {
 		if !matchesGitSnapshot(before[i], after[i]) {
-			return claim.fenceBusy(original, "the shared files changed during reconciliation", "keep them stable and retry")
+			return claim.fenceBusy(original, "the shared files changed while removing the recovery record", "keep them stable and retry")
 		}
 	}
 	if err := claim.checkExactFence(original); err != nil {
@@ -409,7 +417,7 @@ func (claim *gitExclusionClaim) verifyFenceBefore(fence gitExclusionFence, sync 
 		}
 		if current.exists != target.image.Exists || uint32(current.mode) != target.image.Mode ||
 			!bytes.Equal(current.content, target.image.Bytes) {
-			return snapshots, diagnostic.WithAdvice(fmt.Errorf("info/%s does not match the fence before-state", target.name), "preserve the live files and resolve the exact bytes and mode or original absence as described in docs/realization.md")
+			return snapshots, diagnostic.WithAdvice(fmt.Errorf("info/%s does not match the recorded original state", target.name), "preserve the live files and resolve the exact bytes and mode or original absence as described in docs/realization.md")
 		}
 		if sync && current.exists {
 			if err := syncMatchedFile(claim.root, target.name, current.mode, current.generation, current.security); err != nil {
@@ -422,23 +430,33 @@ func (claim *gitExclusionClaim) verifyFenceBefore(fence gitExclusionFence, sync 
 	return snapshots, nil
 }
 
+// ErrNoPendingExclusion reports that the shared record is already absent.
+var ErrNoPendingExclusion = errors.New("there is no pending recovery record here")
+
 // ReconcileGitExclusion retires only the named terminal fence after verifying
 // that its linked registration is absent and the shared before-state is intact.
 func ReconcileGitExclusion(ctx context.Context, projectDirectory, fenceHash string) (err error) {
 	if !validHash(fenceHash) {
-		return errors.New("supply the sha256: digest of the reviewed Git exclusion fence")
+		return errors.New("supply the sha256: digest of the reviewed Git recovery record")
 	}
 	project, err := os.OpenRoot(projectDirectory)
 	if err != nil {
-		return WrapProjectAccessError("open project directory for Git exclusion reconciliation", err)
+		return WrapProjectAccessError("open project directory for recovery record removal", err)
 	}
 	defer project.Close()
 	layout, err := requireGitLayout(ctx, project)
+	if errors.Is(err, errGitInfoAbsent) {
+		return ErrNoPendingExclusion
+	}
 	if err != nil {
 		return err
 	}
 	var claim gitExclusionClaim
-	defer func() { err = errors.Join(err, claim.close()) }()
+	defer func() {
+		if closeErr := claim.close(); closeErr != nil {
+			err = errors.Join(err, closeErr)
+		}
+	}()
 	if err := claim.lock(ctx, project, layout); err != nil {
 		return err
 	}
@@ -447,10 +465,10 @@ func ReconcileGitExclusion(ctx context.Context, projectDirectory, fenceHash stri
 		return claim.fenceRefused(original, "cannot read the claim", err)
 	}
 	if !original.exists {
-		return diagnostic.WithAdvice(errors.New("no Git exclusion fence matches the supplied digest"), "review the current fence before retrying")
+		return ErrNoPendingExclusion
 	}
 	if original.hash != fenceHash {
-		return claim.fenceBusy(original, "no Git exclusion fence matches the supplied digest", "review the current fence before retrying")
+		return claim.fenceBusy(original, "the supplied digest does not match the current recovery record", "retry the blocked command to get the current digest")
 	}
 	return claim.decideFence(ctx, project, "", fence, original, true)
 }

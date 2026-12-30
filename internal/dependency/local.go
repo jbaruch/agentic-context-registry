@@ -20,8 +20,9 @@ import (
 
 // LocalSourceError refuses local access before materialization or state changes.
 type LocalSourceError struct {
-	Code string
-	Err  error
+	Code             string
+	Err              error
+	storeUnavailable bool
 }
 
 func (err *LocalSourceError) Error() string { return err.Code + ": " + err.Err.Error() }
@@ -39,6 +40,9 @@ func LocalCLIError(err error) *cli.Error {
 func localError(project, code string, declaration Declaration, err error) error {
 	install := cli.ProjectCommand(project, "acr", "install", localInstallArgument(declaration.Path))
 	advice := fmt.Sprintf("To authorize and refresh this directory, run `%s`.", install)
+	if code == cli.CodeLocalSourceUnavailable {
+		advice = "Restore the local directory first. " + advice
+	}
 	if declaration.Source != "" {
 		release := cli.ProjectCommand(project, "acr", "install", declaration.Source)
 		remove := cli.ProjectCommand(project, "acr", "uninstall", declaration.Source)
@@ -274,10 +278,14 @@ func materializeLocal(ctx context.Context, project string, locked LockedDependen
 	if err != nil {
 		return MaterializedPackage{}, nil, localError(project, cli.CodeLocalSourceChanged, declaration, err)
 	}
-	if actual.Source != locked.Source || actual.PackageVersion != locked.PackageVersion || actual.ContentHash != locked.ContentHash {
+	if !locked.matchesLocalContent(actual) {
 		return MaterializedPackage{}, nil, errors.Join(localError(project, cli.CodeLocalSourceChanged, declaration, errors.New("source content no longer matches the lock")), cleanup())
 	}
 	return pkg, cleanup, nil
+}
+
+func (locked LockedDependency) matchesLocalContent(actual LockedDependency) bool {
+	return actual.Source == locked.Source && actual.PackageVersion == locked.PackageVersion && actual.ContentHash == locked.ContentHash
 }
 
 // InstallLocal authorizes the named canonical directory, then records the real

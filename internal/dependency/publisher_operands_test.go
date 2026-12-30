@@ -16,7 +16,7 @@ func TestReleaseOperandsInWarningsAndHoldGuidance(t *testing.T) {
 	if err := newResolver(&fakeGitHub{}, &warning).warnIgnoredReleaseMetadata(tag, "download failed: "+hostile); err != nil {
 		t.Fatal(err)
 	}
-	resumeMessage, resumeText := resumeSuggestion(t.Context(), "github:owner/plugin", &Hold{Pin: "v1.0.0", Rejected: tag}, tag)
+	resumeMessage, resumeText := resumeSuggestion("", "github:owner/plugin", &Hold{Pin: "v1.0.0", Rejected: tag}, tag)
 	for _, test := range []struct{ name, got, want string }{
 		{"warning", warning.String(), "warning: ignored release metadata for tag " + token + `: download failed: bad\u000aFAKE-GUIDANCE\u001b[2J\u202e` + "\n"},
 		{"newer candidate", resumeMessage,

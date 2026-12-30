@@ -169,6 +169,7 @@ var RefusalCodes = []string{
 // application error.
 var NoticeCodes = []string{
 	"adapter_hook_skipped",
+	"dependency_needs_attention",
 	"eval_preview",
 	"eval_activation_unverified",
 	"ambiguous_legacy_git_exclusion",

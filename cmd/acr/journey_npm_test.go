@@ -420,7 +420,7 @@ func TestCLINPMMixedSourceJourney(t *testing.T) {
 		t.Fatalf("npm version lock = %+v", row)
 	}
 	list := project.run(0, "list").stdout
-	if !strings.Contains(list, journeyNPMSource+"@latest -> 1.10.0") || !strings.Contains(list, gitPkg.source+"@latest -> "+gitPkg.commit) {
+	if !strings.Contains(list, journeyNPMSource+" 1.10.0 (tracks latest)") || !strings.Contains(list, gitPkg.source+" "+gitPkg.tag+" (tracks latest)") {
 		t.Fatalf("mixed list = %s", list)
 	}
 
@@ -485,10 +485,15 @@ func TestCLINPMMixedSourceJourney(t *testing.T) {
 		t.Fatalf("equal barrier produced a resume suggestion: %s", output)
 	}
 	npm.seed("3.0.0", journeyPlainArchive(t, "package", journeyNPMFiles(journeyNPMName, "3.0.0", "3.0.0\n")))
+	outdatedJSON := journeyResult(t, project.run(0, "outdated", "--json").stdout)
+	rows := outdatedJSON["outdated"].([]any)
+	if len(rows) != 1 || rows[0].(map[string]any)["resumeCommand"] != "acr resume "+journeyNPMSource+" --project '"+project.root+"'" {
+		t.Fatalf("npm resume command in selected project: %v", rows)
+	}
 	if output := project.run(0, "update", journeyNPMSource, "--lock-only").output(); !strings.Contains(output, "acr resume "+journeyNPMSource) {
 		t.Fatalf("newer candidate did not produce a resume suggestion: %s", output)
 	}
-	npm.assertCalls(t, journeyNPMPackage, journeyNPMPackage)
+	npm.assertCalls(t, journeyNPMPackage, journeyNPMPackage, journeyNPMPackage)
 	if held := npmJourneyLock(t, project, journeyNPMSource); !reflect.DeepEqual(row, held) {
 		t.Fatalf("update moved held lock to %+v", held)
 	}

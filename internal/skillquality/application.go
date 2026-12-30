@@ -88,16 +88,17 @@ func listReviewRunners(ctx context.Context, input cli.Invocation) cli.Result {
 			runners = append(runners, agent)
 		}
 	}
-	instructions := "No review ran. Install a supported CLI such as claude and add its directory to PATH using an absolute path."
+	target := "all project skills"
+	if input.SkillPath != "" {
+		target = "only " + cli.DiagnosticToken(input.SkillPath)
+	}
+	runner, install := "", "Install a supported CLI such as claude and add its directory to PATH using an absolute path. "
 	message := "No supported runners detected. "
 	if len(runners) > 0 {
-		target := "all project skills"
-		if input.SkillPath != "" {
-			target = "only " + cli.DiagnosticToken(input.SkillPath)
-		}
-		instructions = fmt.Sprintf("No review ran. To review %s, run %s", target, cli.ReviewSelectionCommand(ctx, runners[0]))
+		runner, install = runners[0], ""
 		message = "Detected review runners: " + strings.Join(runners, ", ") + "\n"
 	}
+	instructions := fmt.Sprintf("No review ran. %sTo review %s, run %s", install, target, cli.ReviewSelectionCommand(ctx, runner))
 	if !slices.Contains(runners, "cursor") {
 		if _, err := absoluteExecutable("agent"); err == nil {
 			instructions += "\nIf agent is your Cursor CLI, select --runner cursor."

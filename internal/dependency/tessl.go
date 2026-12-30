@@ -54,14 +54,15 @@ func tesslDrift(lock LockedDependency) error {
 // to replay and lacked an explicit operation to establish one.
 type TesslPinRequiredError struct {
 	Source, Requested string
+	project           string
 }
 
 func (err *TesslPinRequiredError) Error() string       { return err.message(false) }
 func (err *TesslPinRequiredError) TextMessage() string { return err.message(true) }
 func (err *TesslPinRequiredError) message(human bool) string {
 	packageRef := err.Source + "@" + err.Requested
-	const format = "Tessl dependency %s has no content pin\nrestore the reviewed lock or explicitly run 'acr install %s' to establish one"
-	return diagnostic.Messagef(human, format, packageRef, packageRef)
+	const format = "Tessl dependency %s has no content pin\nrestore the reviewed lock or explicitly run `%s` to establish one"
+	return diagnostic.Messagef(human, format, packageRef, cli.ProjectCommand(err.project, "acr", "install", packageRef))
 }
 
 func isStableTesslVersion(version string) bool {

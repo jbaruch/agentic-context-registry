@@ -165,7 +165,7 @@ func stateJourneys() []journeyCase {
 		{leaf: "prepare-exclusion", name: "matching-owner", kind: journeySuccess, run: journeyReconcileExclusionSuccess},
 		{leaf: "prepare-exclusion", name: "non-owner", kind: journeyRefusal, run: journeyPrepareExclusionRefusal},
 		{leaf: "reconcile-exclusion", name: "removed-owner", kind: journeySuccess, run: journeyReconcileExclusionSuccess},
-		{leaf: "reconcile-exclusion", name: "missing-fence", kind: journeyRefusal, run: journeyReconcileExclusionRefusal},
+		{leaf: "reconcile-exclusion", name: "wrong-digest", kind: journeyRefusal, run: journeyReconcileExclusionRefusal},
 		{leaf: "freshness run", name: "policies-and-throttle", kind: journeySuccess, run: journeyFreshnessSuccess},
 		{leaf: "freshness run", name: "unknown-policy", kind: journeyRefusal, run: journeyFreshnessRefusals},
 	}
@@ -284,7 +284,7 @@ func journeyOutdatedSuccess(t *testing.T) int {
 
 	github.SeedRelease(alphaV2.fullName, alphaV2.tag, alphaV2.commit, alphaV2.archive)
 	newer := project.run(0, "outdated")
-	if strings.TrimSpace(newer.stdout) != "1 dependency tracking 'latest' is outdated." {
+	if !strings.Contains(newer.stdout, alphaV1.source+" "+alphaV1.tag+" -> "+alphaV2.tag+"\nRun acr update "+alphaV1.source+" --project '"+project.root+"'") {
 		t.Fatalf("acr outdated = %q, want it to report the actionable row", newer.stdout)
 	}
 	structured := project.run(0, "outdated", "--json")

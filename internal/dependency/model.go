@@ -890,7 +890,7 @@ func validateLockedDependencies(lock Lockfile, declarations map[string]Declarati
 				return diagnostic.WithAdvice(fmt.Errorf("locked vendor %q has inconsistent vendor metadata", dependency.Source), fmt.Sprintf("run 'acr migrate tessl --vendor-unmapped' to regenerate %s", LockFilename))
 			}
 		default:
-			return diagnostic.WithAdvice(fmt.Errorf("locked dependency %q has unsupported kind %q", dependency.Source, dependency.Kind), fmt.Sprintf("run 'acr install' to regenerate %s", LockFilename))
+			return diagnostic.WithAdvice(fmt.Errorf("locked dependency %q has unsupported kind %q", dependency.Source, dependency.Kind), "restore the reviewed lock or use the ACR version that wrote it")
 		}
 	}
 	return nil
