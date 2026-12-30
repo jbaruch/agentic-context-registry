@@ -225,8 +225,23 @@ func (application *Application) resolveThenRealize(ctx context.Context, invocati
 		message += "\nWrote " + strings.Join(realized.setupFiles, " and ") + "."
 	}
 	changes := changeCount(realized.Plan)
-	if destinations := receiptDestinations(realized.Plan.Operations); destinations != "" {
+	var written, removed []realize.Operation
+	for _, operation := range realized.Plan.Operations {
+		if operation.Kind == realize.OperationRemove {
+			removed = append(removed, operation)
+		} else {
+			written = append(written, operation)
+		}
+	}
+	if destinations := receiptDestinations(written); destinations != "" {
 		message += "\n" + destinations
+	}
+	if destinations := receiptDestinations(removed); destinations != "" {
+		verb := "Removed: "
+		if invocation.DryRun {
+			verb = "Would remove: "
+		}
+		message += "\n" + verb + destinations
 	}
 	if realized.RolledBack {
 		message = "Rolled back the interrupted transaction.\n" + message

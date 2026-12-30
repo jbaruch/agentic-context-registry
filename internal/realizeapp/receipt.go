@@ -11,7 +11,7 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
 )
 
-// receiptDestinations names where a run wrote: an item count per agent folder
+// receiptDestinations names the places operations touch: an item count per agent folder
 // and each root file by name, wrapped to 80 columns. A skill is one item, and
 // a file several packages share is named once.
 func receiptDestinations(operations []realize.Operation) string {

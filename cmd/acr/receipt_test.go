@@ -158,3 +158,23 @@ func runPrintedCommand(t *testing.T, project *journeyProject, command string) st
 	}
 	return stdout.String() + stderr.String()
 }
+
+// An agent switch names what it deleted apart from what it wrote.
+func TestReceiptSeparatesRemovedDestinations(t *testing.T) {
+	github := newJourneyGitHub(t)
+	alpha := newJourneyPackage(t, "example/alpha", "1.0.0")
+	github.SeedRelease(alpha.fullName, alpha.tag, alpha.commit, alpha.archive)
+	project := newJourneyProject(t, github)
+	project.run(0, "init", "--agent", "codex", "--freshness", "none", "--non-interactive")
+	project.run(0, "install", alpha.source, "--non-interactive")
+	project.run(0, "init", "--agent", "claude-code", "--non-interactive")
+	for _, run := range []struct {
+		args []string
+		verb string
+	}{{[]string{"install", "--dry-run"}, "\nWould remove: "}, {[]string{"install"}, "\nRemoved: "}} {
+		written, removed, found := strings.Cut(project.run(0, append(run.args, "--non-interactive")...).stdout, run.verb)
+		if !found || !strings.Contains(written, ".claude/ (") || strings.Contains(written, ".codex/ (") || !strings.Contains(removed, ".codex/ (") || strings.Contains(removed, ".claude/ (") {
+			t.Errorf("%v: written %q, removed %q", run.args, written, removed)
+		}
+	}
+}
