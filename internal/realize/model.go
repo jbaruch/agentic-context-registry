@@ -12,7 +12,6 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/jbaruch/agentic-context-registry/internal/commandline"
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"go.yaml.in/yaml/v4"
 
@@ -235,8 +234,7 @@ func (plan Plan) HasConflicts() bool {
 
 // ConflictError reports all paths that require human or adapter intervention.
 type ConflictError struct {
-	project    string
-	agents     []string
+	retry      string
 	Operations []Operation
 }
 
@@ -283,7 +281,7 @@ func (err *ConflictError) message(human bool) string {
 		if len(edited) == 1 {
 			noun = "rule"
 		}
-		lines = append(lines, fmt.Sprintf("%d edited Cursor %s preserved: %s. No native files were written. %s", len(edited), noun, strings.Join(edited, ", "), editedCursorAdvice+" Then run "+commandline.Project(err.project, err.agents, "realize")+"."))
+		lines = append(lines, fmt.Sprintf("%d edited Cursor %s preserved: %s. No native files were written. %s", len(edited), noun, strings.Join(edited, ", "), editedCursorAdvice+" Then run "+err.retry+"."))
 	}
 	if human && len(steps) == 0 && len(edited) == 0 {
 		return ""

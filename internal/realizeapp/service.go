@@ -447,8 +447,9 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 			return Result{}, err
 		}
 	}
+	retry := cli.RealizeRecoveryCommand(ctx, projectDirectory, selected, mode == realize.ModeDryRun)
 	receiptAdvice := []string{
-		"after a pulled lock bump, review/back up edits, delete only the reported generated-only files, and run '" + commandline.Project(projectDirectory, selected, "realize") + "'",
+		"after a pulled lock bump, review/back up edits, delete only the reported generated-only files, and run '" + retry + "'",
 		"preserve shared files and .agents/registry.lock (see docs/troubleshooting.md)",
 	}
 	defer func() {
@@ -553,7 +554,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		}
 	}
 	snapshot := adapter.SnapshotFromRoot(root, selected...)
-	engine := service.engine.WithAgentSelection(selected)
+	engine := service.engine.WithRecoveryCommand(retry)
 	var instructions []byte
 	if !tracked {
 		instructions, err = loadProjectInstructions(ctx, root, agentIDs)

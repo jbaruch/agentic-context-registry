@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jbaruch/agentic-context-registry/internal/commandline"
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 )
 
@@ -64,7 +65,7 @@ var beforeApplyClaim = func() {}
 
 // Engine owns planning and transactional application.
 type Engine struct {
-	agents      []string
+	retry       string
 	planner     *Planner
 	claimOps    *transactionClaimOps
 	checkInputs func() error
@@ -82,9 +83,9 @@ func (engine Engine) WithInputCheck(check func() error) *Engine {
 	return &engine
 }
 
-// WithAgentSelection carries the requested subset into conflict recovery commands.
-func (engine Engine) WithAgentSelection(agents []string) *Engine {
-	engine.agents = agents
+// WithRecoveryCommand supplies the calling application's scoped retry.
+func (engine Engine) WithRecoveryCommand(retry string) *Engine {
+	engine.retry = retry
 	return &engine
 }
 
@@ -195,7 +196,7 @@ func (engine *Engine) runRoot(ctx context.Context, root *os.Root, project *Proje
 		}
 		plan.TransactionNotes = append(notes, plan.TransactionNotes...)
 		if plan.HasConflicts() {
-			return plan, conflictError(plan, root.Name(), engine.agents)
+			return plan, engine.conflictError(plan, root.Name(), mode)
 		}
 		if stateFinalizer != nil {
 			if err := appendStateOperations(root, &plan, stateFinalizer, nil, false); err != nil {
@@ -233,7 +234,7 @@ func (engine *Engine) runRoot(ctx context.Context, root *os.Root, project *Proje
 			return Plan{}, vendors, err
 		}
 		if plan.HasConflicts() {
-			return plan, vendors, conflictError(plan, root.Name(), engine.agents)
+			return plan, vendors, engine.conflictError(plan, root.Name(), mode)
 		}
 		if stateFinalizer != nil {
 			if err := appendStateOperations(root, &plan, stateFinalizer, claim, len(vendors.Cleanups) != 0); err != nil {
@@ -422,14 +423,22 @@ func appendStateOperations(root *os.Root, plan *Plan, finalize StateFinalizer, c
 	return nil
 }
 
-func conflictError(plan Plan, project string, agents []string) error {
+func (engine *Engine) conflictError(plan Plan, project string, mode Mode) error {
 	var conflicts []Operation
 	for _, operation := range plan.Operations {
 		if operation.Kind == OperationConflict {
 			conflicts = append(conflicts, operation)
 		}
 	}
-	return &ConflictError{Operations: conflicts, project: project, agents: agents}
+	retry := engine.retry
+	if retry == "" {
+		var options []string
+		if mode == ModeDryRun {
+			options = []string{"--dry-run"}
+		}
+		retry = commandline.Project(project, nil, "realize", options...)
+	}
+	return &ConflictError{Operations: conflicts, retry: retry}
 }
 
 type operationWriter func(*os.Root, Operation) (bool, error)

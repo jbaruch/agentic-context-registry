@@ -536,6 +536,23 @@ func seedLegacyCursorRule(t *testing.T, root string) string {
 	return legacy
 }
 
+func TestEditedCursorRuleRetryKeepsPreview(t *testing.T) {
+	root, _, app := uninstallFixture(t, []string{"cursor"}, firstSource)
+	legacy := seedLegacyCursorRule(t, root)
+	writeFixture(t, filepath.Join(root, legacy), []byte("My local rule\n"), 0644)
+	_, stderr, status := runCLI(t, app, "realize", "--dry-run", "--json", "--project", root)
+	var failure struct {
+		Error struct{ Message string }
+	}
+	if err := json.Unmarshal([]byte(stderr), &failure); err != nil {
+		t.Fatal(err)
+	}
+	if status != cli.ExitConflict || !strings.Contains(failure.Error.Message, "edited Cursor rule") ||
+		!strings.Contains(failure.Error.Message, "acr realize --dry-run --json --project ") {
+		t.Fatalf("preview retry: exit %d, %s", status, failure.Error.Message)
+	}
+}
+
 func TestCursorUsesRootRulesAcrossSubsets(t *testing.T) {
 	root, _, app := uninstallFixture(t, []string{"cursor"}, firstSource)
 	legacy := seedLegacyCursorRule(t, root)

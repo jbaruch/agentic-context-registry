@@ -23,6 +23,19 @@ func RecoveryCommand(ctx context.Context, command Command, agents []string) stri
 	return line.recoveryCommand(command, agents)
 }
 
+// RealizeRecoveryCommand retains the effective project and preview mode even
+// when realization is invoked by a service or as a step of another command.
+func RealizeRecoveryCommand(ctx context.Context, project string, agents []string, dryRun bool) string {
+	line, _ := ctx.Value(commandLineKey{}).(commandLine)
+	if line.project == "" {
+		line.project = project
+	}
+	if dryRun && !slices.ContainsFunc(line.options, func(option []string) bool { return option[0] == "--dry-run" }) {
+		line.options = append(slices.Clone(line.options), []string{"--dry-run"})
+	}
+	return line.recoveryCommand(CommandRealize, agents)
+}
+
 func (line commandLine) recoveryCommand(command Command, agents []string) string {
 	var args []string
 	for _, agent := range agents {
