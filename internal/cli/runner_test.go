@@ -267,6 +267,13 @@ func TestRunnerRecoveryAndGettingStartedHelp(t *testing.T) {
 	}
 }
 
+func TestInstallHelpShowsNamedPreview(t *testing.T) {
+	t.Parallel()
+	if !strings.Contains(helpFor(CommandInstall), "acr install jbaruch/coding-policy --dry-run") {
+		t.Fatal("install help needs a copyable preview for a registry package")
+	}
+}
+
 func TestRunnerCommandHelpDoesNotDispatch(t *testing.T) {
 	t.Parallel()
 

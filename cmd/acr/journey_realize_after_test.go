@@ -358,7 +358,7 @@ func journeyUninstallLockOnly(t *testing.T) int {
 	project.assertUnchanged(settled, "acr uninstall --lock-only --dry-run")
 
 	stopped := project.run(0, "uninstall", alpha.source, "--lock-only")
-	if !strings.Contains(stopped.stdout, realizeFollowUp(project)) {
+	if !strings.Contains(stopped.stdout, "acr realize --project '"+project.root+"'") || !strings.Contains(stopped.stdout, "still on disk") {
 		t.Fatalf("uninstall --lock-only = %q, want the realize follow-up", stopped.stdout)
 	}
 	state := loadJourneyState(t, project)

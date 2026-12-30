@@ -830,7 +830,11 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		return Result{}, fmt.Errorf("Antigravity loads package skills from %s, which this --agent selection leaves as it is. Run %s without --agent to use every agent in agents.yaml", realize.SharedSurfaceRoot, cli.ProjectCommand(projectDirectory, "acr", "realize"))
 	}
 	if incompatible == nil && (selectedAntigravity || (len(selected) != 0 && configuredAntigravity) || hasCarriedAntigravity(carried)) {
-		if err := verifyAntigravitySurfaces(packages, intents, scoped, carried, snapshot, agentIDs, selectedAntigravity && !configuredAntigravity, projectDirectory, selected); err != nil {
+		preview := cli.AgentProjectCommand(projectDirectory, selected, "realize", "--dry-run")
+		if service.publicationLayout {
+			preview = "acr publish --dry-run in the package directory"
+		}
+		if err := verifyAntigravitySurfaces(packages, intents, scoped, carried, snapshot, agentIDs, selectedAntigravity && !configuredAntigravity, projectDirectory, preview); err != nil {
 			return Result{}, err
 		}
 	}

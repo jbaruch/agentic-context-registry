@@ -64,8 +64,14 @@ func TestApplicationCheckApplyAndPersistedSelection(t *testing.T) {
 	}
 
 	stdout, stderr, exitCode = runCLI(t, application, "check", "--project", projectRoot, "--agent", "cursor", "--json")
-	if exitCode != cli.ExitChanges || stdout != "" || !strings.Contains(stderr, `"code":"realization_changes"`) {
+	if exitCode != cli.ExitChanges || stdout != "" || !strings.Contains(stderr, `"code":"realization_changes"`) ||
+		!strings.Contains(stderr, "apply the reported changes") || strings.Contains(stderr, "acr realize") {
 		t.Fatalf("check exit = %d, stdout = %q, stderr = %q", exitCode, stdout, stderr)
+	}
+	_, text, code := runCLI(t, application, "check", "--project", projectRoot, "--agent", "cursor")
+	if code != cli.ExitChanges || !strings.Contains(text, "Missing generated file: AGENTS.md") ||
+		!strings.Contains(text, "ownership ledger") || !strings.Contains(text, "acr realize --agent cursor --project '"+projectRoot+"'") {
+		t.Fatalf("initial check exit %d: %s", code, text)
 	}
 	stdout, stderr, exitCode = runCLI(t, application, "realize", "--project", projectRoot, "--agent", "cursor", "--json")
 	if exitCode != cli.ExitSuccess || stderr != "" || !strings.Contains(stdout, `"agents":["cursor"]`) {
@@ -91,6 +97,12 @@ func TestApplicationCheckApplyAndPersistedSelection(t *testing.T) {
 	stdout, stderr, exitCode = runCLI(t, application, "check", "--project", projectRoot, "--agent", "cursor")
 	if exitCode != cli.ExitSuccess || stderr != "" || !strings.Contains(stdout, "current for cursor") {
 		t.Fatalf("second check exit = %d, stdout = %q, stderr = %q", exitCode, stdout, stderr)
+	}
+	writeFixture(t, filepath.Join(packageRoot, "rules", "guidance.md"), []byte("# Revised guidance\n"), 0644)
+	_, stderr, exitCode = runCLI(t, application, "check", "--project", projectRoot, "--agent", "cursor")
+	if exitCode != cli.ExitChanges || !strings.Contains(stderr, "File needs updating: AGENTS.md") ||
+		!strings.Contains(stderr, "acr realize --agent cursor --project '"+projectRoot+"'") {
+		t.Fatalf("changed rule check exit %d: %s", exitCode, stderr)
 	}
 }
 
@@ -547,6 +559,11 @@ func TestRealizeRecreatesDeletedGeneratedMarkdown(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	_, stderr, code := runCLI(t, app, "check", "--project", project, "--agent", "codex")
+	if code != cli.ExitChanges || !strings.Contains(stderr, "Missing generated file: AGENTS.md") ||
+		!strings.Contains(stderr, "acr realize --agent codex --project '"+project+"'") || strings.Contains(stderr, "apply the reported changes") {
+		t.Fatalf("check exit %d: %s", code, stderr)
+	}
 	requireRealizedAndCurrent(t, app, project)
 	if got := readFile(t, target); !bytes.Equal(got, before) {
 		t.Fatalf("recreated %s = %q, want %q", name, got, before)

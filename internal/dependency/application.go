@@ -400,10 +400,42 @@ func changeMessage(invocation cli.Invocation, result ChangeResult) string {
 	} else {
 		message += "."
 	}
+	if invocation.Command == cli.CommandInstall && invocation.Source != "" && result.proposed != nil {
+		message = result.installReceipt(invocation) + "\n" + message
+	}
 	if details := result.Details(invocation.DryRun); details != "" {
 		message += "\n" + details
 	}
 	return message
+}
+
+func (result ChangeResult) installReceipt(invocation cli.Invocation) string {
+	state := result.proposed
+	index, found := findDeclaration(state.Project.Dependencies, invocation.Source)
+	if !found {
+		return ""
+	}
+	status := DependencyStatus{Declaration: state.Project.Dependencies[index], Locked: lockFor(*state, invocation.Source)}
+	var identity string
+	if status.Declaration.Requested == RequestedLocal {
+		identity = diagnostic.Escape(invocation.Source) + " " + status.installed() + " from " + diagnostic.Escape(status.Declaration.Path)
+	} else {
+		identity = status.description()
+	}
+	switch {
+	case !result.Changed && invocation.LockOnly:
+		return "Already locked " + identity + "."
+	case !result.Changed:
+		return "Already installed " + identity + "."
+	case invocation.DryRun && invocation.LockOnly:
+		return "Would lock " + identity + "."
+	case invocation.DryRun:
+		return "Would install " + identity + "."
+	case invocation.LockOnly:
+		return "Locked " + identity + "."
+	default:
+		return "Installed " + identity + "."
+	}
 }
 
 // Details reports versions and barriers independently of the dependency write status.

@@ -364,13 +364,10 @@ func uninstallMessage(result UninstallResult, projectDirectory string, dryRun, l
 	if lockOnly && dryRun {
 		return fmt.Sprintf("%s %s from %s and %s.", verb, removed, dependency.ProjectFilename, dependency.LockFilename)
 	}
-	if lockOnly && len(result.unselected) != 0 {
-		// Plain realize selects nothing here; only --agent reaches the outputs.
-		return fmt.Sprintf("%s %s from %s and %s.\nRun '%s' to remove its native outputs.",
-			verb, removed, dependency.ProjectFilename, dependency.LockFilename, cli.AgentProjectCommand(projectDirectory, result.unselected, "realize"))
-	}
 	if lockOnly {
-		return fmt.Sprintf("%s %s from %s and %s%s", verb, removed, dependency.ProjectFilename, dependency.LockFilename, dependency.RealizeFollowUp(projectDirectory))
+		retry := cli.AgentProjectCommand(projectDirectory, result.unselected, "realize")
+		return fmt.Sprintf("%s %s from %s and %s.\nAny generated files and hooks from this package are still on disk. Its hooks can still run.\nRun '%s' to remove them.",
+			verb, removed, dependency.ProjectFilename, dependency.LockFilename, retry)
 	}
 	effects := "Deleted %d target(s) and spliced %d shared target(s)"
 	if dryRun {
@@ -441,7 +438,12 @@ func realizationError(ctx context.Context, err error, invocation cli.Invocation)
 	}
 	var changes *realize.ChangesError
 	if errors.As(err, &changes) {
-		return &cli.Error{ExitCode: cli.ExitChanges, Code: "realization_changes", TextMessage: diagnostic.AdviceText(err), Message: err.Error(), Cause: err}
+		failure := &cli.Error{ExitCode: cli.ExitChanges, Code: "realization_changes", Message: err.Error(), Cause: err}
+		if invocation.Output != cli.OutputJSON {
+			failure.Actionable = true
+			failure.TextMessage = diagnostic.AdviceText(err) + "\nRun " + cli.RecoveryCommand(ctx, cli.CommandRealize, invocation.Agents) + " to apply the planned changes."
+		}
+		return failure
 	}
 	var capability *adapter.UnsupportedError
 	if errors.As(err, &capability) {

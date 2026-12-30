@@ -319,7 +319,11 @@ func (err *ChangesError) message(human bool) string {
 	for _, operation := range err.Plan.Operations {
 		if operation.Kind != OperationPreserve {
 			changes++
-			paths = append(paths, operation.Path)
+			name := operation.Path
+			if human {
+				name = operation.changeLabel() + diagnostic.Escape(name)
+			}
+			paths = append(paths, name)
 		}
 	}
 	message := fmt.Sprintf("realization has %d unapplied change(s)", changes)
@@ -340,15 +344,26 @@ func (err *ChangesError) message(human bool) string {
 		suffix += " and the ownership ledger"
 	}
 	if human {
-		for i, path := range named {
-			named[i] = diagnostic.Escape(path)
-		}
 		if suffix != "" {
 			suffix = "\n" + strings.TrimPrefix(suffix, " and ")
 		}
 		return message + ":\n" + strings.Join(named, "\n") + suffix
 	}
 	return message + " for " + strings.Join(named, ", ") + suffix
+}
+
+func (operation Operation) changeLabel() string {
+	if operation.stateFile || operation.GitExclusion {
+		return ""
+	}
+	switch operation.Kind {
+	case OperationCreate:
+		return "Missing generated file: "
+	case OperationUpdate, OperationMerge:
+		return "File needs updating: "
+	default:
+		return ""
+	}
 }
 
 // DecodeLedger validates the realization value decoded from registry.lock.

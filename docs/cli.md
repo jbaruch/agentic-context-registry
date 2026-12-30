@@ -89,6 +89,7 @@ Rerun without --dry-run to write it.
 $ acr install github:example/alpha --agent codex --freshness none --non-interactive --dry-run
 # fixture: bare
 # exit: 0
+Would install github:example/alpha v1.0.0 (tracks latest).
 install would update dependency state.
 Rerun without --dry-run to write agents.yaml and .agents/registry.lock.
 Realization would apply 4 change(s) for codex.

@@ -204,6 +204,17 @@ func excludePatterns(t *testing.T, projectRoot string) []string {
 	return patterns
 }
 
+func TestUninstallLockOnlyWarnsAboutHooks(t *testing.T) {
+	root, _, app := uninstallFixtureWithHooks(t, []string{"cursor"}, firstSource)
+	realizeProject(t, app, root)
+	stdout, stderr, code := runCLI(t, app, "uninstall", firstSource, "--lock-only", "--project", root)
+	if code != 0 || !strings.Contains(stdout, "hooks") || !strings.Contains(stdout, "still on disk") ||
+		!strings.Contains(stdout, "acr realize --project '"+root+"'") || !strings.Contains(stdout, "to remove") {
+		t.Fatalf("uninstall exit %d: %s %s", code, stdout, stderr)
+	}
+	readFile(t, filepath.Join(root, ".cursor/hooks/acr__example__first__session/session.sh"))
+}
+
 // TestUninstallRemovesDeclarationLockHoldAndOutputs asserts the whole
 // preserve half of its row, not only the removal half: the agent selection,
 // the freshness policy, both files' unknown top-level fields, and the

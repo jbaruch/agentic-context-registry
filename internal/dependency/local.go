@@ -295,6 +295,7 @@ func (service *Service) installLocal(ctx context.Context, project, localPath str
 		return result, err
 	}
 	locked.Path = localPath
+	invocation.Source = locked.Source
 	if snapshot, ok := ctx.Value(localInstallSnapshotKey{}).(*localInstallSnapshot); ok {
 		*snapshot = localInstallSnapshot{root: root, locked: locked, pkg: pkg, cleanup: cleanup}
 		cleanup = func() error { return nil } // The command owns this snapshot.

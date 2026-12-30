@@ -63,6 +63,22 @@ func TestPublishGateRealizesAllAdapters(t *testing.T) {
 	}
 }
 
+func TestPublishGateOversizedRulesRetry(t *testing.T) {
+	root := t.TempDir()
+	if err := os.CopyFS(root, os.DirFS(filepath.Join("..", "adaptertest", "testdata", "all-agents", "package"))); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "rules", "always.md"), []byte(strings.Repeat("Rule.\n", 4000)), 0644); err != nil {
+		t.Fatal(err)
+	}
+	gate := NewGate()
+	err := gate.Validate(context.Background(), allAgentsAssets(t, root, gate))
+	if err == nil || !strings.Contains(err.Error(), "24000") || !strings.Contains(err.Error(), "acr publish --dry-run") ||
+		strings.Contains(err.Error(), "acr realize") || strings.Contains(err.Error(), "acr-publish-gate-") {
+		t.Fatalf("publish preview error = %v", err)
+	}
+}
+
 func TestPublishGateRejectsUnsupportedEvent(t *testing.T) {
 	gate := newGate(noEventAdapter{Adapter: claudecode.New()})
 	assets := allAgentsAssets(t, filepath.Join("..", "adaptertest", "testdata", "all-agents", "package"), gate)
