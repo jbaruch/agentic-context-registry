@@ -37,6 +37,8 @@ type Question struct {
 	Cancel  string
 	Options []Option
 	action  string
+
+	optionsFor func([]string) []Option
 }
 
 // Answer is a parsed response. Cancelled reports refusal or exhausted input.

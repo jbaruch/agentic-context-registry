@@ -139,6 +139,9 @@ func (p *TerminalPrompter) selectKeys(q Question, fd int, read func() (byte, err
 		case ' ':
 			if multi {
 				q.Options[cursor].Selected = !q.Options[cursor].Selected
+				if q.optionsFor != nil {
+					q.Options = q.optionsFor(q.defaults())
+				}
 				feedback = ""
 			}
 		case '\n', '\r':

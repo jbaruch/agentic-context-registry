@@ -119,13 +119,15 @@ func (application *Application) chooseAgents(ctx context.Context, invocation cli
 
 	var prompted bool
 	needsSharing := !invocation.LockOnly && !layout.SharedSkills && layout.Contents != nil && layout.Contents.Skills
-	question := agentQuestion(detected, preselected, withheld, layout.Contents, needsSharing)
+	var feedback string
 	for {
-		question.action = map[bool]string{true: "preview", false: "continue"}[invocation.DryRun]
-		if !invocation.DryRun && invocation.Command == cli.CommandInit && (stored.Freshness != "" || invocation.FreshnessExplicit) {
-			question.action = "save and apply"
-		}
 		if interactive && len(selected) == 0 {
+			question := agentQuestion(detected, preselected, withheld, layout, needsSharing)
+			question.Prompt = feedback + question.Prompt
+			question.action = map[bool]string{true: "preview", false: "continue"}[invocation.DryRun]
+			if !invocation.DryRun && invocation.Command == cli.CommandInit && (stored.Freshness != "" || invocation.FreshnessExplicit) {
+				question.action = "save and apply"
+			}
 			answer, err := application.prompter.Ask(ctx, question)
 			if err != nil {
 				return nil, false, err
@@ -157,8 +159,7 @@ func (application *Application) chooseAgents(ctx context.Context, invocation cli
 				if !interactive {
 					return nil, false, incompatibleInstall(invocation, reason, preselected)
 				}
-				question = agentQuestion(detected, preselected, withheld, layout.Contents, needsSharing)
-				question.Prompt = reason + ".\n" + question.Prompt
+				feedback = reason + ".\n"
 				selected = nil
 				continue
 			}
@@ -304,8 +305,7 @@ type explanation struct {
 	reason, label, fix string
 }
 
-// explain is the one statement of each refusal operators read. The rules
-// themselves are adapter.Selection's; nothing here decides a conflict.
+// explain describes a selection refusal for setup notices and recovery commands.
 func explain(conflict adapter.SelectionConflict, contents *cli.PackageContents) explanation {
 	switch conflict.Kind {
 	case adapter.ConflictAntigravitySkills, adapter.ConflictAntigravityRules, adapter.ConflictAntigravityRuleHost:
@@ -555,40 +555,85 @@ func detectProject(ctx context.Context, projectDirectory string) (detected []str
 	return setup.Detect(ctx, snapshot)
 }
 
-func agentQuestion(detected, preselected []string, withheld []setup.Withheld, contents *cli.PackageContents, needsSharing bool) Question {
+func agentQuestion(detected, preselected []string, withheld []setup.Withheld, layout setup.Layout, needsSharing bool) Question {
 	question := Question{
 		ID:     "agents",
 		Prompt: "Which agents should this project realize context for?",
 		Kind:   QuestionMultipleChoice,
 	}
-	for _, agentID := range setup.SupportedAgents() {
-		label := agentID
-		if agentID == "antigravity" {
-			if needsSharing {
-				label += " - needs sharedSkills"
+	question.optionsFor = func(selected []string) []Option {
+		var options []Option
+		current := layout.Conflicts(selected)
+		for _, agentID := range setup.SupportedAgents() {
+			label := agentID
+			if agentID == "antigravity" {
+				if needsSharing {
+					label += " - needs sharedSkills"
+				}
+				if layout.Contents != nil && layout.Contents.Rules {
+					label += " - root AGENTS.md for rules"
+				}
 			}
-			if contents != nil && contents.Rules {
-				label += " - root AGENTS.md for rules"
+			held := slices.ContainsFunc(withheld, func(entry setup.Withheld) bool { return entry.Agent == agentID })
+			checked := contains(selected, agentID)
+			var details []string
+			if held && !checked {
+				details = append(details, "detected, not pre-selected")
+			} else if contains(detected, agentID) {
+				details = append(details, "detected")
 			}
+			conflicts := current
+			if !checked {
+				conflicts = layout.Conflicts(setup.Union(selected, []string{agentID}))
+			}
+			for _, c := range conflicts {
+				if !slices.Contains(c.Agents, agentID) {
+					continue
+				}
+				if reason := agentConflictLabel(c, agentID, layout.Contents); reason != "" {
+					details = append(details, reason)
+					break
+				}
+			}
+			if len(details) > 0 {
+				label += " (" + strings.Join(details, ": ") + ")"
+			}
+			options = append(options, Option{Value: agentID, Label: label, Selected: checked})
 		}
-		held := slices.IndexFunc(withheld, func(entry setup.Withheld) bool { return entry.Agent == agentID })
-		switch {
-		case held >= 0:
-			reason := explain(withheld[held].Conflict, contents).label
-			switch withheld[held].Conflict.Kind {
-			case adapter.ConflictAntigravitySkills, adapter.ConflictAntigravityRules, adapter.ConflictAntigravityRuleHost:
-				// Unverified contents can withhold a default without requiring setup changes.
-				label += " (detected, not pre-selected)"
-			default:
-				label += " (detected, not pre-selected: " + reason + ")"
-			}
-		case contains(detected, agentID):
-			label += " (detected)"
-		}
-
-		question.Options = append(question.Options, Option{Value: agentID, Label: label, Selected: contains(preselected, agentID)})
+		return options
 	}
+	question.Options = question.optionsFor(preselected)
 	return question
+}
+
+// The first conflict member is the affected reader. Describe its behavior
+// from the perspective of the row, naming the other participants.
+func agentConflictLabel(c adapter.SelectionConflict, agent string, contents *cli.PackageContents) string {
+	var effect, artifact string
+	switch c.Kind {
+	case adapter.ConflictCursorRules:
+		effect, artifact = "would load package rules twice", "rules"
+	case adapter.ConflictGrokSkillTrees, adapter.ConflictCopilotSkillTrees:
+		effect, artifact = "would load duplicate package skills", "skills"
+	case adapter.ConflictGrokRuleHost, adapter.ConflictCopilotRuleHost:
+		effect, artifact = "would miss or duplicate package rules", "rules"
+	case adapter.ConflictAntigravitySkills, adapter.ConflictAntigravityRules, adapter.ConflictAntigravityRuleHost:
+		// Verified requirements already appear in Antigravity's row.
+		return ""
+	default:
+		return explain(c, contents).label
+	}
+	if agent != c.Agents[0] {
+		effect = c.Agents[0] + " " + effect
+	}
+	companions := slices.DeleteFunc(slices.Clone(c.Agents[1:]), func(id string) bool { return id == agent })
+	if len(companions) > 0 {
+		effect += " beside " + strings.Join(companions, ", ")
+	}
+	if contents == nil {
+		effect += " if a package ships " + artifact
+	}
+	return effect
 }
 
 func freshnessQuestion() Question {

@@ -491,7 +491,7 @@ func TestEmptyEnterKeepsControls(t *testing.T) {
 		}
 		return len(frame), nil
 	})
-	_, err := keyPrompt("\r \r", out).Ask(t.Context(), agentQuestion(nil, nil, nil, nil, false))
+	_, err := keyPrompt("\r \r", out).Ask(t.Context(), agentQuestion(nil, nil, nil, setup.Layout{}, false))
 	if err != nil || len(frames) < 3 || !strings.Contains(frames[1], "Choose at least one") || !strings.Contains(frames[1], "Space toggle") || !strings.Contains(frames[1], "Enter") || strings.Contains(frames[2], "Choose at least one") {
 		t.Fatalf("frames %q: %v", frames, err)
 	}
@@ -552,7 +552,7 @@ func TestPickerRedrawOnResize(t *testing.T) {
 	})
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
-	q := agentQuestion(nil, []string{"claude-code"}, nil, nil, false)
+	q := agentQuestion(nil, []string{"claude-code"}, nil, setup.Layout{}, false)
 	q.action = "save and apply"
 	answer, err := p.Ask(ctx, q)
 	if err != nil || !answer.Cancelled || len(frames) != 4 {
@@ -569,18 +569,35 @@ func TestPickerShowsFocusedConflict(t *testing.T) {
 	t.Parallel()
 	_, slave := openPickerPTY(t)
 	fd := int(slave.Fd())
-	if err := unix.IoctlSetWinsize(fd, unix.TIOCSWINSZ, &unix.Winsize{Col: 40, Row: 7}); err != nil {
-		t.Fatal(err)
-	}
 	var screen bytes.Buffer
 	p := TerminalPrompter{writer: &screen}
-	keys := strings.NewReader("\x1b[B\x1b[B\r")
-	agents := []string{"antigravity", "codex", "cursor"}
-	selected, withheld := setup.Compatible(agents[:2], agents[2:], setup.Layout{SharedSkills: true})
-	_, err := p.selectKeys(agentQuestion(agents, selected, withheld, nil, false), fd, keys.ReadByte)
-	frames := strings.Split(screen.String(), "\x1b[2J")
-	if err != nil || len(frames) != 4 || !strings.Contains(frames[3], "> [ ] cursor") || !strings.Contains(frames[3], "would load package rules twice beside antigravity") {
-		t.Fatalf("conflict hidden: %v, %q", err, frames)
+	layout := setup.Layout{SharedSkills: true, Contents: &cli.PackageContents{Rules: true}}
+	for _, test := range []struct {
+		candidate, partner, focus, toggle, reason string
+		cols, rows                                uint16
+	}{
+		{"cursor", "antigravity", "BB", "B A", "would load package rules twice beside antigravity", 40, 7},
+		{"antigravity", "cursor", "BBB", "A B", "cursor would load package rules twice", 60, 12},
+	} {
+		t.Run(test.candidate, func(t *testing.T) {
+			if err := unix.IoctlSetWinsize(fd, unix.TIOCSWINSZ, &unix.Winsize{Col: test.cols, Row: test.rows}); err != nil {
+				t.Fatal(err)
+			}
+			// Focus the withheld agent, uncheck the partner, then return to its row.
+			first := len(test.focus) + 1
+			stream := strings.NewReader(test.focus + test.toggle + "\x03")
+			selected, withheld := setup.Compatible([]string{"codex", test.partner}, []string{test.candidate}, layout)
+			agents := setup.Union(selected, []string{test.candidate})
+			screen.Reset()
+			_, err := p.selectKeys(agentQuestion(agents, selected, withheld, layout, false), fd, stream.ReadByte)
+			frames := strings.Split(screen.String(), "\x1b[2J")
+			if err != nil || len(frames) <= first || !strings.Contains(frames[first], "> [ ] "+test.candidate) || !strings.Contains(frames[first], test.reason) {
+				t.Fatalf("missing conflict with %s: %v, %q", test.partner, err, frames)
+			}
+			if last := frames[len(frames)-1]; !strings.Contains(last, "> [ ] "+test.candidate) || strings.Contains(last, "twice") {
+				t.Fatalf("stale conflict after unchecking %s: %q", test.partner, last)
+			}
+		})
 	}
 }
 
@@ -623,7 +640,7 @@ func TestPickerShrinkWithEmptySelection(t *testing.T) {
 		return len(frame), nil
 	})}
 	keys := strings.NewReader("\x1b[A\r\x00 \r")
-	answer, err := p.selectKeys(agentQuestion(nil, nil, nil, nil, false), fd, func() (byte, error) {
+	answer, err := p.selectKeys(agentQuestion(nil, nil, nil, setup.Layout{}, false), fd, func() (byte, error) {
 		if keys.Len() == 3 {
 			resize(40, 1)
 		}

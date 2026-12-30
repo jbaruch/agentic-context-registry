@@ -628,3 +628,34 @@ func TestJSONBoundaryEmitsOneEnvelopeWithoutQuestions(t *testing.T) {
 		})
 	}
 }
+
+func TestPickerConflictPartners(t *testing.T) {
+	t.Parallel()
+	// With one other agent, shared skills can duplicate a skill tree.
+	// Cursor's rule conflict requires a third agent to supply root AGENTS.md.
+	conflicting := map[[2]string]bool{
+		{"claude-code", "copilot"}: true, {"copilot", "claude-code"}: true,
+		{"claude-code", "grok"}: true, {"grok", "claude-code"}: true,
+		{"cursor", "grok"}: true, {"grok", "cursor"}: true,
+	}
+	layout := setup.Layout{SharedSkills: true, Contents: &cli.PackageContents{Rules: true, Skills: true}}
+	for _, partner := range setup.SupportedAgents() {
+		p := &recordingPrompter{interactive: true}
+		app := installedApplication(nil, p, nil)
+		_, _, err := app.chooseAgents(t.Context(), cli.Invocation{}, setup.Selection{Agents: []string{partner}}, layout, true)
+		q, ok := p.question("agents")
+		if err == nil || !ok || len(q.Options) != len(setup.SupportedAgents()) {
+			t.Fatalf("expected cancellation at the agent question, got %v", err)
+		}
+		for _, option := range q.Options {
+			if option.Value == partner {
+				continue
+			}
+			_, reason, hasConflict := strings.Cut(option.Label, " (")
+			want := conflicting[[2]string{option.Value, partner}]
+			if hasConflict != want || want && (!strings.Contains(reason, partner) || strings.Contains(reason, option.Value) || !strings.Contains(reason, "skills")) {
+				t.Errorf("beside %s: %q, expected conflict: %t", partner, option.Label, want)
+			}
+		}
+	}
+}
