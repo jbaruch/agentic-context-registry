@@ -186,7 +186,7 @@ func (fixture *journeyGitHub) AssertNoUnknownRequests(t *testing.T) {
 }
 
 // AuthorizationSeenOn reports whether a request to one host carried a bearer
-// token. Archive redirects keep the token; asset redirects must strip it.
+// token. Requests to download hosts must not carry one.
 func (fixture *journeyGitHub) AuthorizationSeenOn(host string) bool {
 	fixture.mutex.Lock()
 	defer fixture.mutex.Unlock()

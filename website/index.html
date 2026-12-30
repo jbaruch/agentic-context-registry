@@ -7,6 +7,13 @@
   <title>Agentic Context Registry · A package manager for coding agents</title>
   <meta name="description" content="Share skills, hooks, rules and scripts as a versioned plugin on GitHub. ACR installs the files for each coding agent and lets users pull your fixes with acr update.">
   <link rel="canonical" href="https://context.supply/">
+  <script>
+    function openCatalog() {
+      if (location.hash === '#catalog') location.replace('./catalog/' + location.search)
+    }
+    window.addEventListener('hashchange', openCatalog)
+    openCatalog()
+  </script>
   <link rel="stylesheet" href="./style.css">
 </head>
 <body>
@@ -21,7 +28,7 @@
         </svg>acr
       </a>
       <nav>
-        <a href="#share">Examples</a><a href="#trust">Trust</a><a href="#support">Agents</a><a href="#agent-plugins">Formats</a>
+        <a href="#share">Examples</a><a href="./catalog/">Catalog</a><a href="#trust">Trust</a><a href="#support">Agents</a><a href="#agent-plugins">Formats</a>
         <a href="https://github.com/jbaruch/agentic-context-registry/issues/428#issuecomment-new">Feedback</a>
         <a href="https://github.com/jbaruch/agentic-context-registry/tree/main/docs">Docs</a><a href="https://github.com/jbaruch/agentic-context-registry">GitHub ↗</a>
       </nav>
@@ -94,7 +101,7 @@ acr install acme/review-policy <span>--lock-only</span></code></pre>
     </details>
     <details>
       <summary>Help people find your plugin</summary>
-      <p>Put <code>acr install owner/repo</code> in the README or your company handbook. The planned <a href="https://github.com/jbaruch/agentic-context-registry/issues/430">searchable catalog</a> will index public GitHub repositories only.</p>
+      <p>Put <code>acr install owner/repo</code> in the README or your company handbook. The <a href="./catalog/">searchable catalog</a> lists verified stable releases from public GitHub repositories.</p>
     </details>
   </section>
   <section class="wrap" id="trust">
