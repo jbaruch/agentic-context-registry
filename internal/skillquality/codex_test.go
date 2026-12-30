@@ -21,6 +21,9 @@ func TestCodexNativeReview(t *testing.T) {
 	}
 	const start = "{\"type\":\"thread.started\",\"thread_id\":\"fixture\"}\n{\"type\":\"turn.started\"}\n"
 	const end = "\n{\"type\":\"turn.completed\",\"usage\":{\"cached_input_tokens\":7}}\n"
+	const progress = `{"type":"item.completed","item":{"type":"agent_message","phase":"commentary","text":"Checking"}}` + "\n" +
+		`{"type":"item.completed","item":{"type":"agent_message","phase":"partial_answer","text":"Draft"}}` + "\n"
+	final := strings.Replace(string(message), `"type":"agent_message"`, `"type":"agent_message","phase":"final_answer"`, 1)
 	for _, tc := range []struct {
 		name, stream string
 		exit         int
@@ -29,14 +32,14 @@ func TestCodexNativeReview(t *testing.T) {
 		{"native reroute", strings.Replace(start, `"thread_id"`, `"model":"fixture-model","thread_id"`, 1) + `{"type":"item.completed","item":{"type":"error","message":"model rerouted: fixture-model -> fallback-model (HighRiskCyberActivity)"}}` + "\n" + string(message) + end, 0},
 		{"unconfirmed override", start + string(message) + end, 0},
 		{"reported model", strings.Replace(start, `"turn.started"`, `"turn.started","model":"native"`, 1) + string(message) + end, 0},
-		{"default model", start + string(message) + end + `{"type":"ui_progress"}`, 0},
+		{"default model", start + progress + final + end + `{"type":"ui_progress"}`, 0},
+		{"two finals", start + strings.Replace(final, "Name the recipient", "Name the owner", 1) + "\n" + final + end, 0},
 		{"invalid answer", start + `{"type":"item.completed","item":{"type":"agent_message","text":"{}"}}` + end, 0},
 		{"malformed", start + "{broken", 0},
 		{"missing login", "", 1},
 		{"unknown model", start + `{"type":"turn.failed","error":{"message":"private model detail"}}`, 1},
 		{"tool attempt", start + `{"type":"item.started","item":{"type":"command_execution","command":"touch marker"}}` + "\n" + string(message) + end, 0},
 		{"tool in update", start + `{"type":"item.updated","item":{"type":"reasoning","toolInput":{"file":"example"}}}` + "\n" + string(message) + end, 0},
-		{"reroute", start + `{"type":"model/rerouted"}` + "\n" + string(message) + end, 0},
 		{"interrupt", "", 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -80,7 +83,7 @@ printf '%s\n' "$@" > "$0.args"
 				if (tc.name == "invalid answer" || tc.name == "tool attempt") && !strings.Contains(stderr, `"usage":{"cached_input_tokens":7}`) {
 					t.Fatal(stderr)
 				}
-				if tc.name == "malformed" || tc.name == "invalid answer" || tc.name == "reroute" {
+				if tc.name == "malformed" || tc.name == "invalid answer" || tc.name == "two finals" {
 					expected = "review_response_invalid"
 				}
 				if code != cli.ExitOperational || len(stdout) != 0 || !strings.Contains(stderr, expected) || strings.Contains(stderr, "private") {

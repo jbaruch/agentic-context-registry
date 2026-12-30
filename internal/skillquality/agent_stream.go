@@ -231,7 +231,7 @@ func activityName(name string) bool {
 	for _, action := range []string{"tool_call", "tool_calls", "tool_use", "tool_result", "tool_requests", "tool_request", "tool_execution",
 		"tool_started", "tool_completed", "tool_input", "tool_output", "function_call", "subagent", "sub_agent",
 		"permission_request", "permission_requested", "permission_denied", "request_permission", "request_approval",
-		"approval_request", "approval_requested", "hook", "task_started", "task_progress", "task_notification", "model_reroute", "model_rerouted"} {
+		"approval_request", "approval_requested", "hook", "task_started", "task_progress", "task_notification"} {
 		if strings.Contains(name, "_"+action+"_") {
 			return true
 		}

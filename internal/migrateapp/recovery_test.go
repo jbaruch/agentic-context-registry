@@ -235,7 +235,7 @@ func TestHostileRemotePayloadPreservesFixedRecovery(t *testing.T) {
 				app := productionMigrateApplication(t, transport)
 				resolver := dependency.NewResolver(app.service.github)
 				_, cause := resolver.Candidate(context.Background(), dependency.Declaration{Source: "github:example/alpha", Requested: "latest"})
-				want := `resolve latest release for "github:example/alpha": GitHub access denied: ` + payload.token + `; run 'gh auth login' or configure Git HTTPS credentials and retry`
+				want := `resolve latest release for "github:example/alpha": GitHub access denied: ` + payload.token + `; replace or unset GH_TOKEN and GITHUB_TOKEN if set, or run 'gh auth login' or configure Git HTTPS credentials, then retry`
 				if status == 502 {
 					want = `resolve latest release for "github:example/alpha": GitHub API returned "Bad Gateway": ` + payload.token + `; retry the request`
 				}

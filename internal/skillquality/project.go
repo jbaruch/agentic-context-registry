@@ -110,6 +110,8 @@ func (app application) executeProject(ctx context.Context, invocation cli.Invoca
 		for _, row := range rows {
 			if row.Error != nil && row.Error.Code == "skill_read_failed" {
 				fmt.Fprintln(&repairs, row.Error.Message)
+			} else {
+				fmt.Fprintf(&repairs, "%s: not reviewed\n", diagnostic.Escape(row.Path))
 			}
 		}
 		result.Message = repairs.String()
