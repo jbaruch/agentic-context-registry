@@ -180,11 +180,16 @@ func TestUninstallRefusesALockWithoutOwnershipWhileOutputsRemain(t *testing.T) {
 				!strings.Contains(diag, "Rebuild the lock, then retry:\nacr install --project '"+project+"'\n") || !reflect.DeepEqual(before, hashProjectTree(t, project)) {
 				t.Fatalf("exit %d, tree changed %t: %s", code, !reflect.DeepEqual(before, hashProjectTree(t, project)), diag)
 			}
-			// Once nothing generated remains, the same lock uninstalls normally.
-			for _, generated := range []string{".cursor"} {
-				if err := os.RemoveAll(filepath.Join(project, generated)); err != nil {
-					t.Fatal(err)
-				}
+			// Only another checkout's files remain, so the same lock uninstalls normally.
+			nested := filepath.Join(project, ".claude", "worktrees", "w")
+			if err := os.MkdirAll(nested, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(nested, ".git"), []byte("gitdir: elsewhere\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Rename(filepath.Join(project, ".cursor"), filepath.Join(nested, ".cursor")); err != nil {
+				t.Fatal(err)
 			}
 			if _, diag, code := runCLI(t, app, "uninstall", "--project", project, source); code != 0 {
 				t.Fatalf("uninstall without outputs: %d %s", code, diag)
