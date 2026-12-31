@@ -67,6 +67,8 @@ func (application *Application) initialize(ctx context.Context, invocation cli.I
 		next.Notices = append(next.Notices, application.notRealizedNotice(ctx, invocation.ProjectDirectory, result.Agents))
 	} else if !result.HasLockedPackages {
 		next.Message += "\n" + response.Message
+	} else {
+		next.Message = replacedAgents(result, false) + next.Message
 	}
 	return next, err
 }
@@ -329,7 +331,7 @@ func explain(conflict adapter.SelectionConflict) explanation {
 // a command realization would still refuse.
 func withheldNotice(held setup.Withheld, selected []string, layout setup.Layout, projectDirectory string) cli.Notice {
 	found := explain(held.Conflict)
-	message := fmt.Sprintf("%s was detected but left out of the default selection: %s.", held.Agent, found.reason)
+	message := fmt.Sprintf("%s was detected but left out of the default selection: %s.", held.Agent, strings.TrimSuffix(found.reason, "."))
 	if held.Conflict.Kind == adapter.ConflictAntigravityRuleContent {
 		return cli.Notice{Code: "detected_agent_not_selected", Message: message}
 	}
@@ -432,9 +434,17 @@ func (application *Application) unselectedNotices(ctx context.Context, projectDi
 	if interactive && !check {
 		return []cli.Notice{{Code: "installed_agent_not_selected", Message: line + choose}}
 	}
+	if !readsPackages {
+		// Only the packages can say whether an agent fits, so offer no command that may fail.
+		args := []string{"acr", "check"}
+		if output == cli.OutputJSON {
+			args = append(args, "--json")
+		}
+		return []cli.Notice{{Code: "installed_agent_not_selected", Message: line + " To see which can be added, run " + cli.ProjectCommand(root, args...) + "."}}
+	}
 	// --agent replaces the selection, so keep every stored agent in the suggestion.
 	layout := projectLayout(ctx, projectDirectory, stored, contents, pkg)
-	if application.check != nil && pkg == nil && readsPackages {
+	if application.check != nil && pkg == nil {
 		// Name no agent realize would refuse, so a refused agent is not offered again.
 		layout.ProjectConflicts = application.withRealizeRefusals(ctx, projectDirectory, stored.Agents, layout.ProjectConflicts)
 	}

@@ -80,6 +80,10 @@ func NewWindowsApplication(github dependency.GitHub) cli.Application {
 	return cli.ApplicationFunc(func(ctx context.Context, invocation cli.Invocation) (cli.Result, error) {
 		switch invocation.Command {
 		case cli.CommandInstall, cli.CommandUninstall:
+			// A bare uninstall lists what is installed.
+			if invocation.Command == cli.CommandUninstall && invocation.Source == "" {
+				break
+			}
 			if err := checkWindowsSource(invocation); err != nil {
 				return cli.Result{}, err
 			}
@@ -254,7 +258,10 @@ func (application *Application) resolveThenRealize(ctx context.Context, invocati
 			return result, failure
 		}
 		var concurrent *ConcurrentStateChangeError
-		if !errors.As(err, &concurrent) {
+		if errors.As(err, &concurrent) {
+			// The files were written, but nothing is installed.
+			result.Message = strings.TrimPrefix(result.Message, change.Receipt(invocation, false)+"\n")
+		} else {
 			result.Message = change.Details(invocation.DryRun)
 		}
 		var refusal *cli.Error
@@ -271,7 +278,7 @@ func (application *Application) resolveThenRealize(ctx context.Context, invocati
 		message += "\nWrote " + strings.Join(realized.setupFiles, " and ") + "."
 	}
 	changes := changeCount(realized.Plan)
-	written, removed := splitRemoved(realized.Plan)
+	written, removed, kept := splitRemoved(realized.Plan)
 	if destinations := receiptDestinations("", written); destinations != "" {
 		message += "\n" + destinations
 	}
@@ -282,6 +289,7 @@ func (application *Application) resolveThenRealize(ctx context.Context, invocati
 	if destinations := receiptDestinations(verb, removed); destinations != "" {
 		message += "\n" + destinations
 	}
+	message += keptLine(kept, invocation.DryRun)
 	if realized.RolledBack {
 		message = "Rolled back the interrupted transaction.\n" + message
 	}
@@ -294,7 +302,7 @@ func (application *Application) resolveThenRealize(ctx context.Context, invocati
 	}
 	if invocation.Command != cli.CommandUpdate || mode != realize.ModeApply || realized.RolledBack || changes != 0 {
 		receipt := change.Receipt(invocation, changes != 0)
-		if strings.HasPrefix(receipt, "Already ") && !realized.RolledBack {
+		if strings.HasPrefix(receipt, "Already ") && !realized.RolledBack && changes == 0 {
 			// The receipt already says nothing changed; keep only other details.
 			_, rest, _ := strings.Cut(result.Message, "\n")
 			rest = strings.TrimPrefix(strings.TrimPrefix(rest, dependency.CurrentStateLine), "\n")
@@ -413,7 +421,7 @@ func (application *Application) uninstall(ctx context.Context, invocation cli.In
 	if _, err := dependency.SourceScheme(invocation.Source); err != nil {
 		var invalid *dependency.SourceSchemeError
 		if errors.As(err, &invalid) {
-			return cli.Result{}, &cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Message: invalid.Error(), Cause: err}
+			return cli.Result{}, &cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Message: invalid.Error(), Actionable: true, Cause: err}
 		}
 		return cli.Result{}, realizationError(ctx, err, invocation)
 	}
@@ -535,26 +543,11 @@ func uninstallMessage(ctx context.Context, result UninstallResult, projectDirect
 		}
 		message += fmt.Sprintf("\nIts generated files are still on disk. %s To remove them, run\n%s", hooks, cleanup)
 	case !lockOnly:
-		// A tracked file whose bytes did not change stays; only ownership ends.
-		var removedOperations []realize.Operation
-		var kept []string
-		for _, operation := range result.Plan.Operations {
-			if operation.Kind == realize.OperationRemove && operation.AfterHash != "" && operation.BeforeHash == operation.AfterHash && agentFileChange(operation) {
-				kept = append(kept, diagnostic.Escape(operation.Path))
-			} else {
-				removedOperations = append(removedOperations, operation)
-			}
-		}
-		if destinations := receiptDestinations(verb+" from: ", removedOperations); destinations != "" {
+		written, gone, kept := splitRemoved(result.Plan)
+		if destinations := receiptDestinations(verb+" from: ", append(written, gone...)); destinations != "" {
 			message += "\n" + destinations
 		}
-		if len(kept) > 0 {
-			keep := "Kept "
-			if dryRun {
-				keep = "Would keep "
-			}
-			message += "\n" + keep + strings.Join(slices.Sorted(slices.Values(kept)), ", ") + ": Git tracks it. ACR no longer manages it."
-		}
+		message += keptLine(kept, dryRun)
 	}
 	return message
 }
@@ -594,7 +587,7 @@ func realizationError(ctx context.Context, err error, invocation cli.Invocation)
 		return blockedFailure(files, "", cli.ProjectCommand(cli.RecoveryProject(ctx, invocation.ProjectDirectory), "acr", "install"))
 	}
 	var usage *cli.Error
-	if errors.As(err, &usage) && (usage.Code == "usage" || usage.Code == "setup_cancelled" || usage.Code == "not_implemented" || usage.Code == adapter.CodeUnsupportedAdapterCapability || usage.Code == "realization_conflict" || usage.Code == "realization_failed") {
+	if errors.As(err, &usage) && (usage.Code == "usage" || usage.Code == "setup_cancelled" || usage.Code == "not_implemented" || usage.Code == adapter.CodeUnsupportedAdapterCapability || usage.Code == "realization_conflict" || usage.Code == "realization_failed" || usage.Code == cli.CodeProjectStateConflict) {
 		return usage
 	}
 	if usage != nil && usage.Actionable && dependency.LocalCLIError(usage.Cause) != nil {

@@ -1388,7 +1388,7 @@ func TestUninstallPlanReceipt(t *testing.T) {
 				if receipt == preview {
 					keep = "Would keep "
 				}
-				if line := keep + kept + ": Git tracks it. ACR no longer manages it."; (kept != "") != strings.Contains(receipt, "\n"+line) {
+				if line := keep + "(tracked by Git, no longer managed by ACR):\n" + tc.root + "/ (1 item)"; (kept != "") != strings.Contains(receipt, "\n"+line) {
 					t.Errorf("receipt should say %q only for a tracked file: %q", line, receipt)
 				}
 			}

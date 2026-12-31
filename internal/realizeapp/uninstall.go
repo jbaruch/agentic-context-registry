@@ -346,7 +346,7 @@ func (service *Service) uninstallState(ctx context.Context, root *os.Root, proje
 	if err != nil {
 		return UninstallResult{}, err
 	}
-	if err := checkReceiptCoverage(ctx, root, receipt, ledger); err != nil {
+	if err := checkReceiptCoverage(ctx, root, receipt, state, ledger); err != nil {
 		return UninstallResult{}, err
 	}
 	agents, shared, err := pruned.CoveredAgents()

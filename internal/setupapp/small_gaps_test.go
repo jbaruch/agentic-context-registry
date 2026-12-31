@@ -91,7 +91,7 @@ func TestBareInstallWithOrphanLockNamesTheRestore(t *testing.T) {
 	inner := succeeding()
 	app := installedApplication(inner, &recordingPrompter{}, []string{"codex"})
 	_, stderr, code := runSetupCLI(t, app, "install", "--project", root, "--non-interactive")
-	if code == 0 || len(inner.calls) != 0 || !strings.Contains(stderr, "restore agents.yaml") || strings.Contains(stderr, "No agents selected") {
+	if code == 0 || len(inner.calls) != 0 || !strings.Contains(stderr, "agents.yaml is missing beside .agents/registry.lock. Nothing was written.\nRestore agents.yaml from backup.") || strings.Contains(stderr, "No agents selected") {
 		t.Fatalf("exit %d with %d inner calls: %s", code, len(inner.calls), stderr)
 	}
 }

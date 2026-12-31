@@ -3,6 +3,7 @@ package dependency
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
@@ -414,6 +415,17 @@ func LoadState(root string) (State, error) {
 // ErrMissingProjectWithLock identifies a lost declaration file beside a surviving lock.
 var ErrMissingProjectWithLock = errors.New("agents.yaml is missing beside .agents/registry.lock; restore agents.yaml from version control or backup")
 
+// missingProjectError refuses before any write. The project path names the
+// Git restore when HEAD still holds agents.yaml.
+func missingProjectError(project string) error {
+	next, args := "Restore %s from backup.", []any{ProjectFilename}
+	if _, err := realize.RunInspectionGit(context.Background(), project, "git show", "show", "HEAD:./"+ProjectFilename); err == nil {
+		next, args = "To restore it, run\n%s", []any{cli.GitCommand(project, "restore", "--source=HEAD", "--", ProjectFilename)}
+	}
+	return cli.Error{Code: cli.CodeProjectStateConflict, ExitCode: cli.ExitOperational, Actionable: true, Cause: ErrMissingProjectWithLock}.
+		WithMessage("%s is missing beside %s. Nothing was written.\n"+next, append([]any{ProjectFilename, LockFilename}, args...)...)
+}
+
 // LoadStateFiles returns decoded state and the exact before-images it decoded.
 // Callers attach desired bytes while retaining these transaction preconditions.
 func LoadStateFiles(root string) (State, []realize.StateFile, error) {
@@ -606,7 +618,7 @@ func loadRootStateFiles(projectRoot *os.Root, includeLock bool, projectImage []b
 	}
 	if err := validateProjectState(projectRoot.Name(), project, lock); err != nil {
 		if !files[0].BeforeExists && len(lock.Dependencies) != 0 {
-			return State{}, nil, ErrMissingProjectWithLock
+			return State{}, nil, missingProjectError(projectRoot.Name())
 		}
 		return State{}, nil, failure(err)
 	}

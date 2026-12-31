@@ -1118,7 +1118,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		// An existing lock can repair stale evidence on an empty project.
 		emptyCheckout := files[1].BeforeExists && len(merged.Targets) == 0 && receiptProblem != ""
 		if len(live.Lock.Realization) == 0 && !emptyCheckout {
-			if err := checkReceiptCoverage(ctx, root, appliedBefore, merged, legacy.Targets...); err != nil {
+			if err := checkReceiptCoverage(ctx, root, appliedBefore, live, merged, legacy.Targets...); err != nil {
 				return nil, err
 			}
 			if len(live.UnlockedLocalPaths()) != 0 {
