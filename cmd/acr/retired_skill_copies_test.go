@@ -86,7 +86,7 @@ func assertRetiredCopiesRemoved(t *testing.T, project *journeyProject, tree stri
 	if check := project.run(cli.ExitChanges, "check"); !strings.Contains(check.output(), copy) {
 		t.Fatalf("check did not report the retired copy:\n%s", check.output())
 	}
-	if realized := project.run(0, "realize"); !strings.Contains(realized.stderr, "Removed extra skill copies this project no longer needs from "+tree+" (") || strings.Contains(realized.stderr, copy) {
+	if realized := project.run(0, "realize"); !strings.Contains(realized.stderr, "Removed generated files this project no longer needs from "+tree+" (") || strings.Contains(realized.stderr, copy) {
 		t.Fatalf("realize did not say it removed the retired copy:\n%s", realized.output())
 	}
 	project.run(0, "check")
@@ -186,4 +186,76 @@ func TestUntrackedUpgradeCommandClearsRetiredSkill(t *testing.T) {
 	if _, err := os.Lstat(filepath.Join(project.root, folder, "SKILL.md")); !os.IsNotExist(err) {
 		t.Fatalf("the old copy remains: %v", err)
 	}
+}
+
+// Codex reads the shared folder once sharedSkills is on, so its earlier native
+// copies retire although neither Cursor nor Grok would load them.
+func TestTrackedUpgradeRetiresCodexCopiesForSharedSkills(t *testing.T) {
+	for _, agents := range [][]string{{"codex"}, {"claude-code", "codex"}} {
+		t.Run(strings.Join(agents, "+"), func(t *testing.T) {
+			project := newGitJourneyProject(t)
+			args := []string{"init", "--track", "--freshness", "none", "--non-interactive"}
+			for _, agent := range agents {
+				args = append(args, "--agent", agent)
+			}
+			project.run(0, args...)
+			dir := t.TempDir()
+			writeProjectText(t, dir, "agent-plugin.yaml", "schemaVersion: 1\nname: example/skills\nversion: 1.0.0\nsource:\n  repository: https://github.com/example/skills\nartifacts:\n  skills:\n    - id: review\n      path: skills/review\n")
+			writeProjectText(t, dir, "skills/review/SKILL.md", "---\nname: review\ndescription: Review a change.\n---\nReview.\n")
+			writeProjectText(t, dir, "skills/review/references/notes.md", "Notes.\n")
+			project.run(0, "install", "file:"+dir, "--non-interactive")
+			state := loadJourneyState(t, project)
+			state.Project.SharedSkills = true
+			if err := dependency.WriteState(project.root, state); err != nil {
+				t.Fatal(err)
+			}
+			runDocsGit(t, project.root, "add", "-f", ".")
+			project.run(cli.ExitChanges, "check")
+			project.run(0, "realize")
+			project.run(0, "check")
+			for _, name := range []string{"SKILL.md", "references/notes.md"} {
+				if _, err := os.Lstat(filepath.Join(project.root, ".codex/skills/acr__example__skills__review", name)); !os.IsNotExist(err) {
+					t.Fatalf("the old Codex copy of %s remains: %v", name, err)
+				}
+				if _, err := os.Lstat(filepath.Join(project.root, ".agents/skills/acr__example__skills__review", name)); err != nil {
+					t.Fatalf("Codex lost %s: %v", name, err)
+				}
+			}
+		})
+	}
+}
+
+// Files other than skills retire too: a Cursor rule that moves to AGENTS.md
+// when another agent joins, and a file a changed package no longer ships.
+func TestTrackedProjectRetiresOtherGeneratedFiles(t *testing.T) {
+	project := newGitJourneyProject(t)
+	project.run(0, "init", "--track", "--freshness", "none", "--non-interactive", "--agent", "cursor")
+	dir := t.TempDir()
+	writeProjectText(t, dir, "agent-plugin.yaml", "schemaVersion: 1\nname: example/tools\nversion: 1.0.0\nsource:\n  repository: https://github.com/example/tools\nartifacts:\n  skills:\n    - id: review\n      path: skills/review\n  rules:\n    - id: gofiles\n      path: rules/gofiles.md\n      activation:\n        mode: paths\n        paths:\n          - \"**/*.go\"\n")
+	writeProjectText(t, dir, "rules/gofiles.md", "# Go\n\nRun gofmt.\n")
+	writeProjectText(t, dir, "skills/review/SKILL.md", "---\nname: review\ndescription: Review a change.\n---\nReview.\n")
+	writeProjectText(t, dir, "skills/review/references/old.md", "Old.\n")
+	project.run(0, "install", "file:"+dir, "--non-interactive")
+	gone := func(name string) {
+		t.Helper()
+		if _, err := os.Lstat(filepath.Join(project.root, name)); !os.IsNotExist(err) {
+			t.Fatalf("%s remains: %v", name, err)
+		}
+	}
+	const rule, reference = ".cursor/rules/acr__example__tools__gofiles.mdc", ".cursor/skills/acr__example__tools__review/references/old.md"
+	readProjectText(t, project.root, rule)
+	readProjectText(t, project.root, reference)
+	runDocsGit(t, project.root, "add", "-f", ".")
+
+	if err := os.Remove(filepath.Join(dir, "skills/review/references/old.md")); err != nil {
+		t.Fatal(err)
+	}
+	project.run(0, "install", "file:"+dir, "--non-interactive")
+	gone(reference)
+	project.run(0, "check")
+
+	project.run(0, "init", "--non-interactive", "--agent", "claude-code", "--agent", "cursor")
+	project.run(0, "realize")
+	gone(rule)
+	project.run(0, "check")
 }

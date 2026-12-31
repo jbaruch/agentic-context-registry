@@ -895,8 +895,8 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 			}
 		}
 	}
-	// A tracked realization deletes the unedited skill copies it recorded and
-	// no longer writes, and leaves staging to the user.
+	// A tracked realization deletes the unedited files it recorded and no longer
+	// writes, and leaves staging to the user.
 	retired := map[string]bool{}
 	if tracked && !state.Project.SharedSkills && ownsShared {
 		retireCopies(scoped, retired, realize.SharedSurfaceRoot+"/")
@@ -930,9 +930,6 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 				}
 			}
 		}
-	}
-	if len(retired) != 0 {
-		ctx = realize.WithRetiredCopies(ctx, retired)
 	}
 	if incompatible == nil && selectedAntigravity && skillLayout.Tree("antigravity") == realize.SharedSurfaceRoot && !(state.Project.SharedSkills && ownsShared) &&
 		slices.ContainsFunc(packages, func(pkg adapter.Package) bool { return len(pkg.Manifest.Artifacts.Skills) != 0 }) {
@@ -987,6 +984,10 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		} else if !enabledAgents[entry.Adapter] && !(slices.Contains(projectAgents, "grok") && strings.HasPrefix(target.Path, ".cursor/rules/")) {
 			continue
 		}
+		if tracked {
+			retired[target.Path] = true
+			continue
+		}
 		if _, err := snapshot.ReadFile(target.Path); errors.Is(err, os.ErrNotExist) {
 			continue
 		} else if err != nil {
@@ -994,6 +995,9 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		}
 		candidates = append(candidates, target)
 		paths = append(paths, target.Path)
+	}
+	if len(retired) != 0 {
+		ctx = realize.WithRetiredCopies(ctx, retired)
 	}
 	if len(paths) != 0 {
 		tracked, err := realize.RootTrackedPaths(ctx, root, paths)
@@ -1416,12 +1420,14 @@ func refuseStaleSkills(ctx context.Context, root *os.Root, selected []string, sc
 			continue
 		}
 		tree, written := parts[0]+"/"+parts[1], skills[path.Dir(parts[2])]
-		if written == nil || slices.Contains(written, tree) ||
-			!slices.Contains(layout.UnownedRoots("grok", nil), tree) && !slices.Contains(layout.UnownedRoots("cursor", written), tree) {
+		if written == nil || slices.Contains(written, tree) {
 			continue
 		}
 		if trackRealized {
 			retireCopies(scoped, retired, path.Dir(target.Path)+"/")
+			continue
+		}
+		if !slices.Contains(layout.UnownedRoots("grok", nil), tree) && !slices.Contains(layout.UnownedRoots("cursor", written), tree) {
 			continue
 		}
 		if _, err := root.Lstat(target.Path); errors.Is(err, os.ErrNotExist) {
@@ -1470,7 +1476,7 @@ func removedCopiesLine(paths []string) string {
 		}
 		folders = append(folders, fmt.Sprintf("%s (%d %s)", folder, counts[folder], noun))
 	}
-	return "Removed extra skill copies this project no longer needs from " + strings.Join(folders, ", ") + ". Commit the deletions."
+	return "Removed generated files this project no longer needs from " + strings.Join(folders, ", ") + ". Commit the deletions."
 }
 
 // retireCopies adds the generated files recorded under prefix to retired.
