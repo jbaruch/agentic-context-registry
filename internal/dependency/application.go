@@ -544,18 +544,22 @@ func (list dependencyList) message() string {
 		return "No dependencies declared."
 	}
 	var rows []string
-	if list.recovery != "" {
-		rows = append(rows, list.recovery+"\n")
-	}
 	var local bool
 	for _, status := range list.rows {
-		rows = append(rows, status.description())
+		// The recovery text already names a package that is only "not locked".
+		if status.Locked != nil || status.Declaration.Requested == RequestedLocal {
+			rows = append(rows, status.description())
+		}
 		local = local || status.Declaration.Requested == RequestedLocal
 	}
 	if local {
 		rows = append(rows, localCommitReminder)
 	}
-	return strings.Join(rows, "\n")
+	table := strings.Join(rows, "\n")
+	if list.recovery != "" && table != "" {
+		return list.recovery + "\n\n" + table
+	}
+	return list.recovery + table
 }
 
 func (status DependencyStatus) installed() string {
@@ -683,7 +687,8 @@ func projectNextSteps(project string, state State) dependencyList {
 	if len(problems) > 0 {
 		line := "To repair, run " + cli.ProjectCommand(project, "acr", "install")
 		if latest {
-			line += ". This also updates packages tracking latest."
+			// On its own line, so the command can be copied whole.
+			line += "\nThis also updates packages tracking latest."
 		}
 		steps = append(steps, line)
 		if len(steps) > 1 {
