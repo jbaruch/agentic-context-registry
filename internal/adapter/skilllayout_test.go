@@ -262,3 +262,32 @@ func TestGrokManagedRequirements(t *testing.T) {
 		t.Fatalf("with a managed preference: %+v", layout)
 	}
 }
+
+// Without sqlite3, Cursor's import setting is unknown. The native tree that
+// fallback adds is reported, not refused as a Grok duplicate.
+func TestUnreadableCursorSettingIsANoticeNotARefusal(t *testing.T) {
+	systemDir := defaultSkillSettings(t)
+	profile := t.TempDir()
+	t.Setenv("CURSOR_USER_DATA_DIR", profile)
+	db := filepath.Join(profile, "User", "globalStorage", "state.vscdb")
+	if err := os.MkdirAll(filepath.Dir(db), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(db, []byte("SQLite format 3\x00"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", t.TempDir())
+
+	layout := Selection{Agents: []string{"claude-code", "cursor", "grok"}}.SkillLayout(withSkillSettings(t.Context(), systemDir))
+
+	if conflicts := layout.DuplicateSkills(); len(conflicts) != 0 {
+		t.Fatalf("DuplicateSkills() = %+v, want no refusal", conflicts)
+	}
+	if layout.Tree("cursor") != ".cursor/skills" || !slices.Equal(layout.Loaded("grok"), []string{".claude/skills", ".cursor/skills"}) {
+		t.Fatalf("Cursor reads %s, Grok loads %v; want the native fallback", layout.Tree("cursor"), layout.Loaded("grok"))
+	}
+	notices := layout.Notices("project")
+	if len(notices) != 1 || !strings.Contains(notices[0].Message, "sqlite3") || !strings.Contains(notices[0].Message, "Grok") {
+		t.Fatalf("Notices() = %+v, want one skill_layout notice naming sqlite3 and Grok's extra copy", notices)
+	}
+}

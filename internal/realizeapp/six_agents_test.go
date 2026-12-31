@@ -1123,15 +1123,19 @@ func TestLinkedNativeSkillFollowsReplacement(t *testing.T) {
 	}
 }
 
-func TestUnreadableCursorImportsExplainGrokDuplicate(t *testing.T) {
+// Cursor's fallback tree is also one Grok loads. That possible extra copy is
+// reported, so an unreadable setting never blocks the default selection.
+func TestUnreadableCursorImportsReportGrokDuplicate(t *testing.T) {
 	profile := t.TempDir()
 	t.Setenv("CURSOR_USER_DATA_DIR", profile)
 	writeFixture(t, filepath.Join(profile, "User/globalStorage/state.vscdb"), []byte("invalid"), 0600)
 	root, _, service := sharedSkillFixture(t, []string{"cursor", "claude-code", "grok"}, false, firstSource)
 	_, stderr, code := runCLI(t, &Application{service: service}, "realize", "--project", root)
-	if code != cli.ExitUsage || !strings.Contains(stderr, "Cannot determine Cursor skill settings") || !strings.Contains(stderr, "[compat.") || strings.Contains(stderr, "Run acr realize") {
+	if code != cli.ExitSuccess || !strings.Contains(stderr, "Cursor skill settings could not be determined") || !strings.Contains(stderr, "Grok may show each skill twice") {
 		t.Fatalf("unreadable Cursor settings: %d %s", code, stderr)
 	}
+	requireExists(t, root, true, ".claude/skills/acr__example__first__skill0/SKILL.md")
+	requireExists(t, root, true, ".cursor/skills/acr__example__first__skill0/SKILL.md")
 }
 
 func TestCursorUnknownImportsUsesOneSharedSkill(t *testing.T) {
