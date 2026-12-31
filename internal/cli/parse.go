@@ -355,7 +355,11 @@ func parseInvocation(command Command, args []string, capture ...*commandLine) (I
 				return Invocation{}, false, usageError("Run acr skill show to read the bundled skill. For setup, use --project from an existing project directory on macOS or Linux")
 			}
 			// Shell cd processes ".." logically, so give it an existing physical directory.
-			dir, err := filepath.Abs(selectedProject(positionals[1]))
+			// Abs would clean the path; selectedProject already returns an absolute, uncleaned one when ".." matters.
+			dir, err := selectedProject(positionals[1]), error(nil)
+			if !filepath.IsAbs(dir) {
+				dir, err = filepath.Abs(dir)
+			}
 			if err == nil && positionals[1] != "" {
 				if dir, err := filepath.EvalSymlinks(dir); err == nil {
 					words := []string{"acr", "skill", "setup", "--project"}

@@ -49,3 +49,23 @@ func TestSelectedProjectNeverNamesAnotherDirectory(t *testing.T) {
 		t.Error("relative project kept although the working directory is known")
 	}
 }
+
+func TestSkillSetupSuggestionKeepsUncleanedProject(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{"A/future", "B/child"} {
+		if err := os.MkdirAll(filepath.Join(root, dir), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink("../B/child", filepath.Join(root, "A/link")); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(filepath.Join(root, "A"))
+	_, _, err = parseInvocation(CommandSkill, []string{"setup", "--project", "link/../missing/../future"})
+	if err == nil || strings.Contains(err.Error(), filepath.Join(root, "A", "future")) {
+		t.Errorf("suggested a directory the typed path does not open: %v", err)
+	}
+}
