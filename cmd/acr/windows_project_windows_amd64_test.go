@@ -300,7 +300,7 @@ func TestWindowsNativeCodexProjectRefusals(t *testing.T) {
 		windowsProjectWrite(t, filepath.Join(root, dependency.ProjectFilename), string(data))
 		before := snapshotProjectTree(t, root)
 		stderr := runWindowsProject(t, root, remote, cli.ExitConflict, "uninstall", source, "--lock-only")
-		if !strings.Contains(stderr, " -- "+source+"@v1.0.0") {
+		if !strings.Contains(stderr, "acr install "+source+"@v1.0.0") {
 			t.Fatalf("missing-lock refusal: %s", stderr)
 		}
 		assertTreeUnchanged(t, before, root, "missing-lock refusal")
