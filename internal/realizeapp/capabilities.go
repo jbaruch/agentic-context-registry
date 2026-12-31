@@ -18,6 +18,7 @@ import (
 
 type selectionChoiceKey struct{}
 type installCompilerKey struct{}
+type refusalOnlyKey struct{}
 
 func projectCompiler(ctx context.Context) *preserve.Compiler {
 	invocation, _ := ctx.Value(installCompilerKey{}).(cli.Invocation)
@@ -54,8 +55,14 @@ func preflightError(ctx context.Context, err error, command cli.Command, root st
 	return realizationError(ctx, err, cli.Invocation{Command: command, ProjectDirectory: root})
 }
 
+// WithRefusalOnly reports a refusal without asking for or searching
+// alternative selections, for callers that only need to know whether one fits.
+func WithRefusalOnly(ctx context.Context) context.Context {
+	return context.WithValue(WithSelectionChoice(ctx, nil), refusalOnlyKey{}, true)
+}
+
 func checkProjectCapabilities(ctx context.Context, root *os.Root, project *dependency.Project, packages []adapter.Package, command cli.Command) error {
-	ctx = adapter.WithSkillSettings(ctx)
+	ctx = skillSettings(ctx, project.TrackRealized)
 	originalSharing := project.SharedSkills
 	var skills int
 	for _, pkg := range packages {
@@ -72,9 +79,12 @@ func checkProjectCapabilities(ctx context.Context, root *os.Root, project *depen
 		return preflightError(ctx, err, command, root.Name())
 	}
 	if len(refused.Combinations) > 0 {
-		options, err := selectionOptions(ctx, root, *project, packages, refused, originalSharing, command)
-		if err != nil {
-			return preflightError(ctx, err, command, root.Name())
+		var options []SelectionOption
+		if ctx.Value(refusalOnlyKey{}) == nil {
+			options, err = selectionOptions(ctx, root, *project, packages, refused, originalSharing, command)
+			if err != nil {
+				return preflightError(ctx, err, command, root.Name())
+			}
 		}
 		if ask, _ := ctx.Value(selectionChoiceKey{}).(SelectionChoice); ask != nil && len(options) > 0 {
 			option, err := ask(ctx, options, refused.TextMessage())
@@ -141,16 +151,25 @@ func fittingSelection(ctx context.Context, root *os.Root, project *dependency.Pr
 	return native, nativeRefused, nil
 }
 
-// ProjectSkillLayout selects the shared or native folders for a full project selection.
+// skillSettings reads this machine's skill settings, or assumes the defaults
+// for a project whose realized files are committed.
+func skillSettings(ctx context.Context, tracked bool) context.Context {
+	if tracked {
+		return adapter.WithDefaultSkillSettings(ctx)
+	}
+	return adapter.WithSkillSettings(ctx)
+}
+
+// ProjectSkillLayout selects the shared or native folders for a full project
+// selection. The committed sharedSkills choice assumes the default settings.
 func ProjectSkillLayout(ctx context.Context, agents []string, shared, skills bool) (adapter.SkillLayout, bool) {
 	preferShared := skills && slices.Contains(agents, "antigravity")
 	selection := adapter.Selection{Agents: agents, SharedSkills: shared || preferShared}
-	layout := selection.SkillLayout(ctx)
+	layout := selection.SkillLayout(adapter.WithDefaultSkillSettings(ctx))
 	if (!shared && preferShared && !layout.SingleDelivery()) || (shared && skills && len(layout.DuplicateSkills()) > 0) {
 		selection.SharedSkills = false
-		layout = selection.SkillLayout(ctx)
 	}
-	return layout, selection.SharedSkills
+	return selection.SkillLayout(ctx), selection.SharedSkills
 }
 
 func selectionOptions(ctx context.Context, root *os.Root, project dependency.Project, packages []adapter.Package, refused *adapter.UnsupportedError, sharing bool, command cli.Command) ([]SelectionOption, error) {

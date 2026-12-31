@@ -443,3 +443,43 @@ func TestFirstInstallChecksRenderedAntigravityRoot(t *testing.T) {
 		})
 	}
 }
+
+// Grok loads both packages' skills under one name, so realize refuses any
+// selection with Grok. The installed-agent advice must not offer one.
+func TestInstalledGrokOfferSkipsASkillNameCollision(t *testing.T) {
+	project := newGitJourneyProject(t)
+	bin := t.TempDir()
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(git, filepath.Join(bin, "git")); err != nil {
+		t.Fatal(err)
+	}
+	writeProjectText(t, bin, "grok", "#!/bin/sh\n")
+	if err := os.Chmod(filepath.Join(bin, "grok"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	t.Setenv("GROK_HOME", t.TempDir())
+	project.run(0, "init", "--agent", "claude-code", "--freshness", "none", "--non-interactive")
+	for _, name := range []string{"one", "two"} {
+		dir := t.TempDir()
+		writeProjectText(t, dir, "agent-plugin.yaml", "schemaVersion: 1\nname: example/"+name+"\nversion: 1.0.0\nsource:\n  repository: https://github.com/example/"+name+"\nartifacts:\n  skills:\n    - id: review\n      path: skills/review\n")
+		writeProjectText(t, dir, "skills/review/SKILL.md", "---\nname: review\ndescription: Review a change.\n---\nReview.\n")
+		project.run(0, "install", "file:"+dir, "--non-interactive")
+	}
+	notice := project.run(0, "check").stderr
+	if strings.Contains(notice, "--agent grok") || !strings.Contains(notice, `Also installed here: grok (Grok loads both acr__example__one__review and acr__example__two__review as "review"`) {
+		t.Fatalf("check offered a selection realize refuses:\n%s", notice)
+	}
+	// A second agent that does fit must not hide why Grok is left out.
+	writeProjectText(t, bin, "codex", "#!/bin/sh\n")
+	if err := os.Chmod(filepath.Join(bin, "codex"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	notice = project.run(0, "check").stderr
+	if !strings.Contains(notice, "To add codex, run:") || !strings.Contains(notice, "grok (Grok loads both") {
+		t.Fatalf("check left out Grok without a reason:\n%s", notice)
+	}
+}
