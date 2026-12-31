@@ -378,11 +378,20 @@ func (application *Application) withRealizeRefusals(ctx context.Context, project
 			return nil
 		}
 		state.Project.Agents = agents
+		err = application.check(ctx, root, &state, nil, nil)
 		var refused *adapter.UnsupportedError
-		if !errors.As(application.check(ctx, root, &state, nil, nil), &refused) || len(refused.Combinations) == 0 {
-			return nil
+		if errors.As(err, &refused) && len(refused.Combinations) != 0 {
+			return []adapter.SelectionConflict{refusalConflict(refused)}
 		}
-		return []adapter.SelectionConflict{refusalConflict(refused)}
+		// Other refusals, such as two package skills Grok loads under one
+		// name, hold back the agents this selection adds.
+		var failed *cli.Error
+		if errors.As(err, &failed) && (failed.Code == "realization_conflict" || failed.Code == "realization_failed") {
+			line, _, _ := strings.Cut(failed.Message, "\n")
+			added := slices.DeleteFunc(slices.Clone(agents), func(agent string) bool { return slices.Contains(stored, agent) })
+			return []adapter.SelectionConflict{{Agents: added, Detail: strings.TrimSuffix(line, ".")}}
+		}
+		return nil
 	}
 }
 
