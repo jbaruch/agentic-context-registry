@@ -148,10 +148,13 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 		var notHeld *NotHeldError
 		if errors.As(err, &notHeld) {
 			tracks := "is pinned to " + diagnostic.Escape(notHeld.Requested)
-			if notHeld.Requested == "latest" {
+			switch notHeld.Requested {
+			case "latest":
 				tracks = "tracks latest"
+			case RequestedLocal:
+				tracks = "follows its local directory"
 			}
-			return cli.Result{Message: fmt.Sprintf("%s has no rollback hold, so there is nothing to resume. It %s. Nothing was written.", diagnostic.Escape(notHeld.Source), tracks), Value: ChangeResult{}}, nil
+			return cli.Result{Message: fmt.Sprintf("%s has no rollback hold, so there is nothing to resume. It %s. Nothing was written.", diagnostic.Escape(notHeld.Source), tracks), Value: ChangeResult{Dependencies: notHeld.Dependencies}}, nil
 		}
 		if err != nil {
 			return cli.Result{}, changeFailure(ctx, invocation, err)

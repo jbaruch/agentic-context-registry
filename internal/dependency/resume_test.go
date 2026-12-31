@@ -9,6 +9,7 @@ import (
 	"errors"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"sort"
@@ -16,6 +17,7 @@ import (
 	"testing"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
+	"github.com/jbaruch/agentic-context-registry/internal/realize"
 )
 
 // resumeRemote answers for a repository whose latest release is beyond the
@@ -251,4 +253,87 @@ func sortedKeys(digests map[string]string) []string {
 	}
 	sort.Strings(names)
 	return names
+}
+
+// A crash after the hold was removed leaves unheld files that the pending
+// transaction restores. Resume must refuse them, not call them a no-op.
+func TestResumeUnheldRefusesPendingTransaction(t *testing.T) {
+	if root := os.Getenv("RESUME_CRASH_PROJECT"); root != "" {
+		before, err := LoadState(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		after := cloneState(before)
+		after.Project.Dependencies[0].Hold = nil
+		after.Lock.Dependencies[0].Hold = nil
+		afterProject, afterLock, err := MarshalState(after)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var edits []realize.FileTransactionEdit
+		for i, name := range []string{ProjectFilename, LockFilename} {
+			content, err := os.ReadFile(filepath.Join(root, name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			next := afterProject
+			if i == 1 {
+				next = afterLock
+			}
+			edits = append(edits, realize.FileTransactionEdit{Path: name, Operation: "splice", Before: content, BeforeMode: 0644, After: next, AfterMode: 0644})
+		}
+		err = realize.ApplyFileTransactionWithHooks(root, edits, nil, realize.FileTransactionHooks{AfterEdit: func(i int, _ realize.FileTransactionEdit) error {
+			if i == 1 {
+				os.Exit(77)
+			}
+			return nil
+		}})
+		t.Fatalf("child returned %v", err)
+	}
+	root := heldProject(t, strings.Repeat("a", 40))
+	child := exec.Command(os.Args[0], "-test.run=^TestResumeUnheldRefusesPendingTransaction$")
+	child.Env = append(os.Environ(), "RESUME_CRASH_PROJECT="+root)
+	if err := child.Run(); err == nil {
+		t.Fatal("crash child exited cleanly")
+	}
+	state, err := LoadState(root)
+	if err != nil || state.Project.Dependencies[0].Hold != nil {
+		t.Fatalf("fixture is not an unheld pending state: %v %#v", err, state.Project.Dependencies)
+	}
+	_, err = NewService(NewResolver(&fakeGitHub{err: errors.New("remote must not be called")})).Resume(context.Background(), root, heldSource, false)
+	var notHeld *NotHeldError
+	if err == nil || errors.As(err, &notHeld) {
+		t.Fatalf("Resume() over a pending transaction = %v, want a recovery error", err)
+	}
+}
+
+func TestResumeUnheldLocalDependencyReportsItsDirectoryAndRows(t *testing.T) {
+	project, source, service, _ := localFixture(t)
+	installed, err := service.InstallLocal(context.Background(), project, source, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	locked := installed.Dependencies[0].Source
+	for _, args := range [][]string{{"resume", locked, "--project", project}, {"resume", locked, "--project", project, "--json"}} {
+		var stdout, stderr bytes.Buffer
+		if code := cli.New(&stdout, &stderr, NewApplication(&fakeGitHub{}), cli.Build{Version: "test"}).Run(context.Background(), args); code != cli.ExitSuccess {
+			t.Fatalf("%v exit = %d, stderr = %q", args, code, stderr.String())
+		}
+		out := stdout.String()
+		if strings.Contains(out, "pinned") || strings.Contains(out, `"dependencies":null`) {
+			t.Fatalf("%v output = %s", args, out)
+		}
+		if args[len(args)-1] == "--json" {
+			var envelope struct {
+				Result struct {
+					Dependencies []LockedDependency `json:"dependencies"`
+				} `json:"result"`
+			}
+			if err := json.Unmarshal(stdout.Bytes(), &envelope); err != nil || len(envelope.Result.Dependencies) != 1 {
+				t.Fatalf("json = %s, %v", out, err)
+			}
+		} else if !strings.Contains(out, "follows its local directory") {
+			t.Fatalf("text = %s", out)
+		}
+	}
 }
