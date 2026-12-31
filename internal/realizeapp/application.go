@@ -448,7 +448,7 @@ func (application *Application) uninstall(ctx context.Context, invocation cli.In
 		Notices:         realizationNotices(invocation, result.Notices, false, false),
 	}
 	if invocation.Output != cli.OutputJSON {
-		response.Message = uninstallMessage(result, cli.RecoveryProject(ctx, invocation.ProjectDirectory), invocation.DryRun, invocation.LockOnly)
+		response.Message = uninstallMessage(ctx, result, cli.RecoveryProject(ctx, invocation.ProjectDirectory), invocation.DryRun, invocation.LockOnly)
 	}
 	return response, nil
 }
@@ -500,7 +500,7 @@ func uninstallError(ctx context.Context, err error, invocation cli.Invocation) e
 // uninstallMessage names the removed release, the agents it covered and where
 // it removed native files. Under --lock-only nothing was realized, so it names
 // the files still holding the package's output and the follow-up instead.
-func uninstallMessage(result UninstallResult, projectDirectory string, dryRun, lockOnly bool) string {
+func uninstallMessage(ctx context.Context, result UninstallResult, projectDirectory string, dryRun, lockOnly bool) string {
 	removed := result.Source
 	if result.Removed != nil {
 		removed += "@" + result.Removed.Reference()
@@ -535,7 +535,12 @@ func uninstallMessage(result UninstallResult, projectDirectory string, dryRun, l
 		if result.hooks {
 			hooks = "Registered hooks can still run."
 		}
-		message += fmt.Sprintf("\nIts generated files are still on disk. %s To remove them, run\n%s", hooks, cli.AgentProjectCommand(projectDirectory, result.unselected, "realize"))
+		cleanup := cli.AgentProjectCommand(projectDirectory, result.unselected, "realize")
+		if dryRun {
+			// Realization removes the package only after the uninstall itself runs.
+			cleanup = cli.ApplyRecoveryCommand(ctx, projectDirectory, cli.CommandUninstall, nil) + " && " + cleanup
+		}
+		message += fmt.Sprintf("\nIts generated files are still on disk. %s To remove them, run\n%s", hooks, cleanup)
 	case !lockOnly:
 		written, gone, kept := splitRemoved(result.Plan)
 		if destinations := receiptDestinations(verb+" from: ", append(written, gone...)); destinations != "" {
