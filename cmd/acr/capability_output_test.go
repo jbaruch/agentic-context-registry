@@ -508,46 +508,45 @@ func TestInstallChecksGrokSkillNamesBeforeWriting(t *testing.T) {
 func TestInstallAdjustsExplicitSharingForGrok(t *testing.T) {
 	parent := t.TempDir()
 	capabilityPackage(t, parent, "shared", 0, 0, 1)
-	for _, setting := range []string{"0", "1"} {
-		t.Run(setting, func(t *testing.T) {
-			t.Setenv("GROK_CLAUDE_SKILLS_ENABLED", setting)
-			p := newJourneyProject(t, nil)
-			reverify2Put(t, p.root, "agents.yaml", "schemaVersion: 7\nagents: [grok, claude-code]\nfreshness: none\nsharedSkills: true # layout\n", 0644)
-			out := p.run(0, "install", filepath.Join(parent, "shared"), "--non-interactive")
-			wantShared := setting == "0"
-			if loadJourneyState(t, p).Project.SharedSkills != wantShared || strings.Contains(out.stderr, "Changed sharedSkills from true to false") == wantShared {
-				t.Fatal(out.stderr)
-			}
-			p.run(0, "check")
-			if wantShared {
-				t.Setenv("GROK_CLAUDE_SKILLS_ENABLED", "1")
-				before := p.snapshot()
-				freshness := p.run(4, "freshness", "run", "--policy", "install")
-				if !strings.Contains(freshness.output(), "sharedSkills would load package skills twice") {
-					t.Fatal(freshness.output())
-				}
-				p.assertUnchanged(before, "freshness must preserve the configured layout")
-				scoped := p.run(2, "realize", "--dry-run", "--agent", "claude-code", "--agent", "grok")
-				_, retry, ok := strings.Cut(strings.TrimSpace(scoped.stderr), "Run ")
-				retryArgs := []string{"realize", "--dry-run"}
-				if !ok || retry != cli.ProjectCommand(p.root, "acr", "realize", "--dry-run") {
-					t.Fatal(scoped.stderr)
-				}
-				if out := p.run(0, retryArgs...); !strings.Contains(out.stderr, "Would change sharedSkills from true to false") {
-					t.Fatal(out.stderr)
-				}
-				p.assertUnchanged(before, "scoped preview and its retry")
-				preview := p.run(0, "update", "--dry-run")
-				if !strings.Contains(preview.stderr, "Would change sharedSkills from true to false") {
-					t.Fatal(preview.stderr)
-				}
-				p.assertUnchanged(before, "unchanged update preview")
-				p.run(0, "update")
-				if loadJourneyState(t, p).Project.SharedSkills {
-					t.Fatal("update kept the shared copy")
-				}
-			}
-		})
+	// The committed layout assumes Grok's default Claude import, whatever this machine sets.
+	t.Setenv("GROK_CLAUDE_SKILLS_ENABLED", "0")
+	p := newJourneyProject(t, nil)
+	reverify2Put(t, p.root, "agents.yaml", "schemaVersion: 7\nagents: [grok, claude-code]\nfreshness: none\nsharedSkills: true # layout\n", 0644)
+	out := p.run(0, "install", filepath.Join(parent, "shared"), "--non-interactive")
+	if loadJourneyState(t, p).Project.SharedSkills || !strings.Contains(out.stderr, "Changed sharedSkills from true to false") {
+		t.Fatal(out.stderr)
+	}
+	p.run(0, "check")
+	// An agents.yaml written elsewhere can still enable sharing.
+	project := readProjectText(t, p.root, "agents.yaml")
+	if !strings.Contains(project, "sharedSkills: false") {
+		t.Fatal(project)
+	}
+	writeProjectText(t, p.root, "agents.yaml", strings.Replace(project, "sharedSkills: false", "sharedSkills: true", 1))
+	t.Setenv("GROK_CLAUDE_SKILLS_ENABLED", "1")
+	before := p.snapshot()
+	freshness := p.run(4, "freshness", "run", "--policy", "install")
+	if !strings.Contains(freshness.output(), "sharedSkills would load package skills twice") {
+		t.Fatal(freshness.output())
+	}
+	p.assertUnchanged(before, "freshness must preserve the configured layout")
+	scoped := p.run(2, "realize", "--dry-run", "--agent", "claude-code", "--agent", "grok")
+	_, retry, ok := strings.Cut(strings.TrimSpace(scoped.stderr), "Run ")
+	if !ok || retry != cli.ProjectCommand(p.root, "acr", "realize", "--dry-run") {
+		t.Fatal(scoped.stderr)
+	}
+	if out := p.run(0, "realize", "--dry-run"); !strings.Contains(out.stderr, "Would change sharedSkills from true to false") {
+		t.Fatal(out.stderr)
+	}
+	p.assertUnchanged(before, "scoped preview and its retry")
+	preview := p.run(0, "update", "--dry-run")
+	if !strings.Contains(preview.stderr, "Would change sharedSkills from true to false") {
+		t.Fatal(preview.stderr)
+	}
+	p.assertUnchanged(before, "unchanged update preview")
+	p.run(0, "update")
+	if loadJourneyState(t, p).Project.SharedSkills {
+		t.Fatal("update kept the shared copy")
 	}
 }
 

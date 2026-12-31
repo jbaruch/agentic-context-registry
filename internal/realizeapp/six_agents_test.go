@@ -1167,13 +1167,22 @@ func TestClaudeSubsetChecksSourceModeRuleRevision(t *testing.T) {
 }
 
 func TestRealizeRetiresSharedSkills(t *testing.T) {
-	root, _, service := sharedSkillFixture(t, []string{"claude-code", "grok"}, true, firstSource)
+	root, _, service := sharedSkillFixture(t, []string{"codex", "grok"}, true, firstSource)
 	app := &Application{service: service}
-	t.Setenv("GROK_CLAUDE_SKILLS_ENABLED", "0")
 	realizeGrokSubset(t, app, root)
 	const descriptor = ".agents/skills/acr__example__first__skill0/SKILL.md"
 	original := readProjectFile(t, root, descriptor)
-	t.Setenv("GROK_CLAUDE_SKILLS_ENABLED", "1")
+	// With Grok's default import, Claude Code's tree would be a second copy.
+	// A machine that turns the import off still retires the committed sharing.
+	state, err := dependency.LoadState(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.Project.Agents = []string{"claude-code", "grok"}
+	if err := dependency.WriteState(root, state); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GROK_CLAUDE_SKILLS_ENABLED", "0")
 	before := hashProjectTree(t, root)
 	_, stderr, status := runCLI(t, app, "realize", "--dry-run", "--project", root)
 	if status != 0 || strings.Count(stderr, "Would change sharedSkills from true to false") != 1 || !reflect.DeepEqual(before, hashProjectTree(t, root)) {

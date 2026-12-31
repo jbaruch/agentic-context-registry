@@ -237,6 +237,9 @@ func (application *Application) expandAllAgents(ctx context.Context, invocation 
 // projectLayout is the layout setup judges a selection against: the verified
 // package contents and the project’s instruction files.
 func projectLayout(ctx context.Context, projectDirectory string, stored setup.Selection, contents *cli.PackageContents, pkg *dependency.SetupPackage) setup.Layout {
+	if stored.Track {
+		ctx = adapter.WithDefaultSkillSettings(ctx)
+	}
 	return setup.Layout{Contents: contents, ProjectConflicts: func(agents []string) []adapter.SelectionConflict {
 		if contents != nil && contents.Skills {
 			layout, _ := realizeapp.ProjectSkillLayout(ctx, agents, stored.SharedSkills, true)

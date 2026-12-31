@@ -38,8 +38,8 @@ func sixAgentLayoutFixture(t *testing.T, refs int) (root, rule string, applicati
 	return root, rule, application
 }
 
-// A Grok setting that would allow the shared tree must not overflow a
-// project whose native tree fits, and check must agree with realize.
+// A Grok setting that would allow the shared tree must not move a project
+// whose native tree fits, and check must agree with realize.
 func TestSharedSkillPathsKeepFittingAntigravityRoot(t *testing.T) {
 	const refs = 40
 	root, rule, application := sixAgentLayoutFixture(t, refs)
@@ -66,14 +66,26 @@ func TestSharedSkillPathsKeepFittingAntigravityRoot(t *testing.T) {
 		t.Fatalf("repeat check exit = %d, stderr = %q", status, stderr)
 	}
 
-	// The same holds after a realization that saved the shared tree.
+	// A selection that shares by default falls back once shared links overflow.
+	state, err := dependency.LoadState(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.Project.Agents = []string{"antigravity", "codex", "cursor"}
+	if err := dependency.WriteState(root, state); err != nil {
+		t.Fatal(err)
+	}
 	writeFixture(t, rule, []byte(strings.Repeat("see skills/release/SKILL.md\n", refs)), 0o644)
 	if _, stderr, status := runCLI(t, application, "realize", "--project", root); status != cli.ExitSuccess || !strings.Contains(string(readProjectFile(t, root, "agents.yaml")), "sharedSkills: true") {
 		t.Fatalf("shared realize exit = %d, stderr = %q", status, stderr)
 	}
+	padding = adapter.AntigravityRuleFileLimit - len(readProjectFile(t, root, "AGENTS.md")) + refs/2
 	writeFixture(t, rule, []byte(strings.Repeat("x", padding)+"\n"+strings.Repeat("see skills/release/SKILL.md\n", refs)), 0o644)
 	if _, stderr, status := runCLI(t, application, "realize", "--project", root); status != cli.ExitSuccess {
 		t.Fatalf("grown rule after sharing exit = %d, stderr = %q", status, stderr)
+	}
+	if content := readProjectFile(t, root, "AGENTS.md"); len(content) > adapter.AntigravityRuleFileLimit || !strings.Contains(string(content), "see .codex/skills/acr__example__all-agents__release/SKILL.md") {
+		t.Fatalf("AGENTS.md after the fallback is %d bytes: %.200s", len(content), content)
 	}
 	if _, stderr, status := runCLI(t, application, "check", "--project", root); status != cli.ExitSuccess {
 		t.Fatalf("check after the fallback exit = %d, stderr = %q", status, stderr)
@@ -87,7 +99,7 @@ func TestSharedSkillPathsKeepFittingAntigravityRoot(t *testing.T) {
 		strings.Replace(checked, "acr check:", "acr realize:", 1) != realized {
 		t.Fatalf("check exit %d:\n%s\nrealize exit %d:\n%s", checkStatus, checked, realizeStatus, realized)
 	}
-	for _, want := range []string{"Antigravity reads 24,000 bytes; AGENTS.md would be 24,0", "\nRemove antigravity: acr init --agent claude-code "} {
+	for _, want := range []string{"Antigravity reads 24,000 bytes; AGENTS.md would be 24,0", "\nRemove antigravity: acr init --agent codex --agent cursor "} {
 		if !strings.Contains(realized, want) {
 			t.Errorf("refusal lacks %q:\n%s", want, realized)
 		}

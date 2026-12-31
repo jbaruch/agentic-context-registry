@@ -35,6 +35,15 @@ func WithSkillSettings(ctx context.Context) context.Context {
 	return withSkillSettings(ctx, "/etc/grok")
 }
 
+// WithDefaultSkillSettings assumes every agent's skill imports are on, their
+// default, so output other checkouts share does not depend on this machine.
+func WithDefaultSkillSettings(ctx context.Context) context.Context {
+	return context.WithValue(ctx, skillSettingsKey{}, skillSettings{
+		cursor: func() (bool, error) { return true, nil },
+		grok:   func() ([]string, error) { return nil, nil },
+	})
+}
+
 func withSkillSettings(ctx context.Context, systemDir string) context.Context {
 	if _, ok := ctx.Value(skillSettingsKey{}).(skillSettings); ok {
 		return ctx

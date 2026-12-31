@@ -388,8 +388,9 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 	projectDirectory := root.Name()
 	realizeCommand := cli.ProjectCommand(cli.RecoveryProject(ctx, projectDirectory), "acr", "realize")
 	tracked := state.Project.TrackRealized
+	localSettings := ctx
 	if tracked {
-		ctx = realize.WithoutGitExclusion(ctx)
+		ctx = adapter.WithDefaultSkillSettings(realize.WithoutGitExclusion(ctx))
 	}
 	agentIDs := append([]string(nil), selected...)
 	if len(agentIDs) == 0 {
@@ -571,7 +572,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		command = invocation.Command
 	}
 	autoAntigravity := invocation != nil && (command == cli.CommandRealize || command == cli.CommandUpdate || command == cli.CommandCheck) && slices.Contains(agentIDs, "antigravity")
-	conflictingSharing := contents.Skills && state.Project.SharedSkills && len(skillLayout.DuplicateSkills()) > 0
+	conflictingSharing := contents.Skills && state.Project.SharedSkills && len(visible.SkillLayout(adapter.WithDefaultSkillSettings(ctx)).DuplicateSkills()) > 0
 	if conflictingSharing && command == cli.CommandFreshness {
 		persisted, _, err := dependency.LoadRootStateFiles(root)
 		if err != nil {
@@ -870,6 +871,9 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		}
 		if err := refuseStaleSkills(ctx, root, selected, scoped, state.Project.SharedSkills, skillLayout, skills); err != nil {
 			return Result{}, err
+		}
+		if tracked {
+			notices = append(notices, skillLayout.LocalNotices(localSettings)...)
 		}
 		for _, name := range slices.Sorted(maps.Keys(skills)) {
 			if strings.Contains(name, "/") {

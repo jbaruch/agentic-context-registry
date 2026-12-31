@@ -38,7 +38,7 @@ func WithSelectionChoice(ctx context.Context, ask SelectionChoice) context.Conte
 }
 
 func checkProjectCapabilities(ctx context.Context, root *os.Root, project *dependency.Project, packages []adapter.Package, command cli.Command) error {
-	ctx = adapter.WithSkillSettings(ctx)
+	ctx = skillSettings(ctx, project.TrackRealized)
 	originalSharing := project.SharedSkills
 	var skills int
 	for _, pkg := range packages {
@@ -119,16 +119,25 @@ func fittingSelection(ctx context.Context, root *os.Root, project *dependency.Pr
 	return native, nativeRefused, nil
 }
 
-// ProjectSkillLayout selects the shared or native folders for a full project selection.
+// skillSettings reads this machine's skill settings, or assumes the defaults
+// for a project whose realized files are committed.
+func skillSettings(ctx context.Context, tracked bool) context.Context {
+	if tracked {
+		return adapter.WithDefaultSkillSettings(ctx)
+	}
+	return adapter.WithSkillSettings(ctx)
+}
+
+// ProjectSkillLayout selects the shared or native folders for a full project
+// selection. The committed sharedSkills choice assumes the default settings.
 func ProjectSkillLayout(ctx context.Context, agents []string, shared, skills bool) (adapter.SkillLayout, bool) {
 	preferShared := skills && slices.Contains(agents, "antigravity")
 	selection := adapter.Selection{Agents: agents, SharedSkills: shared || preferShared}
-	layout := selection.SkillLayout(ctx)
+	layout := selection.SkillLayout(adapter.WithDefaultSkillSettings(ctx))
 	if (!shared && preferShared && !layout.SingleDelivery()) || (shared && skills && len(layout.DuplicateSkills()) > 0) {
 		selection.SharedSkills = false
-		layout = selection.SkillLayout(ctx)
 	}
-	return layout, selection.SharedSkills
+	return selection.SkillLayout(ctx), selection.SharedSkills
 }
 
 func selectionOptions(ctx context.Context, root *os.Root, project dependency.Project, packages []adapter.Package, refused *adapter.UnsupportedError, sharing bool, command cli.Command) ([]SelectionOption, error) {

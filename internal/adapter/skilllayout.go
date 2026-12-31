@@ -68,6 +68,7 @@ type SkillLayout struct {
 	// loaded maps each agent to the written trees it loads, its own first.
 	loaded   map[string][]string
 	problems map[string]error
+	written  []string
 }
 
 // OwnSkillTree is the tree agent writes when the layout gives it one, or ""
@@ -133,7 +134,7 @@ func (selection Selection) SkillLayout(ctx context.Context) SkillLayout {
 
 // VisibleTrees filters this settings snapshot to the trees actually present.
 func (layout SkillLayout) VisibleTrees(written []string) SkillLayout {
-	layout.loaded = make(map[string][]string)
+	layout.loaded, layout.written = make(map[string][]string), written
 	for agent, reads := range layout.readers {
 		if loaded := loadedTrees(reads, written); len(loaded) > 0 {
 			layout.loaded[agent] = loaded
@@ -320,6 +321,33 @@ func (layout SkillLayout) Notices(projectDirectory string) []Notice {
 			copies = strings.Join(extra, " and ") + " may show each skill twice."
 		}
 		notices = append(notices, Notice{Code: CodeSkillLayout, Message: fmt.Sprintf("%s skill settings could not be determined (%s). Using %s so package skills remain available. %s", name, err, tree, copies)})
+	}
+	return notices
+}
+
+// LocalNotices reports agents whose settings on this machine hide every tree
+// that a layout chosen with the default settings gives them.
+func (layout SkillLayout) LocalNotices(ctx context.Context) []Notice {
+	agents := slices.Sorted(maps.Keys(layout.loaded))
+	readers, problems := skillDiscovery(ctx, agents)
+	var notices []Notice
+	for _, agent := range agents {
+		trees := layout.loaded[agent]
+		if len(loadedTrees(readers[agent], layout.written)) != 0 {
+			continue
+		}
+		var switches []string
+		for _, tree := range trees {
+			if setting := switchFor(agent, tree); !slices.Contains(switches, setting) {
+				switches = append(switches, setting)
+			}
+		}
+		name, setting := agentNames[agent], strings.Join(switches, " and ")
+		message := fmt.Sprintf("%s will not load package skills here: this project puts them in %s for everyone, and %s is off on this machine. Turn it on to load them.", name, strings.Join(trees, " and "), setting)
+		if err := problems[agent]; err != nil {
+			message = fmt.Sprintf("%s may not load package skills here: this project puts them in %s for everyone, which %s reads only while %s is on, and that setting could not be read (%v).", name, strings.Join(trees, " and "), name, setting, err)
+		}
+		notices = append(notices, Notice{Code: CodeSkillLayout, Message: message})
 	}
 	return notices
 }
