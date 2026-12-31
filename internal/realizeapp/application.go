@@ -228,7 +228,10 @@ func (application *Application) resolveThenRealize(ctx context.Context, invocati
 	}
 	if err != nil {
 		var concurrent *ConcurrentStateChangeError
-		if !errors.As(err, &concurrent) {
+		if errors.As(err, &concurrent) {
+			// The files were written, but nothing is installed.
+			result.Message = strings.TrimPrefix(result.Message, change.Receipt(invocation, false)+"\n")
+		} else {
 			result.Message = change.Details(invocation.DryRun)
 		}
 		var refusal *cli.Error
@@ -266,7 +269,7 @@ func (application *Application) resolveThenRealize(ctx context.Context, invocati
 	result.Value = resolvedRealization{ChangeResult: change, Realization: realized}
 	if invocation.Command != cli.CommandUpdate || mode != realize.ModeApply || realized.RolledBack || changes != 0 {
 		receipt := change.Receipt(invocation, changes != 0)
-		if strings.HasPrefix(receipt, "Already ") && !realized.RolledBack {
+		if strings.HasPrefix(receipt, "Already ") && !realized.RolledBack && changes == 0 {
 			// The receipt already says nothing changed; keep only other details.
 			_, rest, _ := strings.Cut(result.Message, "\n")
 			rest = strings.TrimPrefix(strings.TrimPrefix(rest, dependency.CurrentStateLine), "\n")

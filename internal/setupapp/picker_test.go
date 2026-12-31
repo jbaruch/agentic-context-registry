@@ -962,7 +962,7 @@ func TestManualAgentConflictRetry(t *testing.T) {
 		if exit != 0 {
 			t.Fatalf("exit %d: %s, %s", exit, stderr, &output)
 		}
-		if mode == "edit" && !strings.HasPrefix(stdout, "Replaced codex with claude-code, copilot, cursor.") {
+		if mode == "edit" && !strings.HasPrefix(stdout, "Replaced codex with claude-code, cursor.") {
 			t.Fatalf("editing agents did not name the replacement: %s", stdout)
 		}
 		saved := loadedProject(t, root)
