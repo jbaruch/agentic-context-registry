@@ -259,3 +259,20 @@ func TestTrackedProjectRetiresOtherGeneratedFiles(t *testing.T) {
 	gone(rule)
 	project.run(0, "check")
 }
+
+// Dropping an agent releases its committed files instead of deleting some.
+func TestTrackedProjectKeepsDroppedAgentFiles(t *testing.T) {
+	project := newGitJourneyProject(t)
+	project.run(0, "init", "--track", "--freshness", "none", "--non-interactive", "--agent", "claude-code", "--agent", "codex")
+	dir := t.TempDir()
+	writeProjectText(t, dir, "agent-plugin.yaml", "schemaVersion: 1\nname: example/skills\nversion: 1.0.0\nsource:\n  repository: https://github.com/example/skills\nartifacts:\n  skills:\n    - id: review\n      path: skills/review\n")
+	writeProjectText(t, dir, "skills/review/SKILL.md", "---\nname: review\ndescription: Review a change.\n---\nReview.\n")
+	project.run(0, "install", "file:"+dir, "--non-interactive")
+	const skill = ".codex/skills/acr__example__skills__review/SKILL.md"
+	readProjectText(t, project.root, skill)
+	runDocsGit(t, project.root, "add", "-f", ".")
+	project.run(0, "init", "--non-interactive", "--agent", "claude-code")
+	project.run(0, "realize")
+	readProjectText(t, project.root, skill)
+	project.run(0, "check")
+}
