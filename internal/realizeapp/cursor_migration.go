@@ -303,7 +303,7 @@ func migratedSkillFiles(ctx context.Context, root *os.Root, packages []adapter.P
 // External discovery directories cannot contain a checkout-owned migration target.
 func localMigrationTree(root *os.Root, tree string) (bool, error) {
 	_, statErr := root.Stat(tree)
-	if statErr == nil || errors.Is(statErr, fs.ErrNotExist) {
+	if statErr == nil || errors.Is(statErr, fs.ErrNotExist) || errors.Is(statErr, syscall.ENOTDIR) {
 		return statErr == nil, nil
 	}
 	project, err := filepath.EvalSymlinks(root.Name())
