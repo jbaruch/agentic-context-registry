@@ -569,13 +569,17 @@ func removeEmptyTesslDirectories(projectDirectory string) error {
 
 func finalizationRecords(plan migrate.FinalizePlan, ledger realize.Ledger) ([]migrate.RemovalRecord, []migrate.RetentionRecord) {
 	replacements := make(map[string]string)
+	rootRules := ""
 	for _, target := range ledger.Targets {
-		replacement := acrReplacementPath(target.Path)
-		if replacement == "" {
-			continue
-		}
+		kind, replacement := acrReplacement(target.Path)
 		for _, entry := range target.Entries {
-			key := string(entry.ArtifactKind) + "\x00" + entry.ArtifactID
+			if entry.ArtifactKind == realize.ArtifactManagedBlock && adapter.IsPackageRulesID(entry.ArtifactID) && strings.EqualFold(target.Path, adapter.AntigravityRuleFile) {
+				rootRules = target.Path
+			}
+			if kind == "" {
+				continue
+			}
+			key := kind + "\x00" + entry.ArtifactID
 			if current := replacements[key]; current == "" || replacement < current {
 				replacements[key] = replacement
 			}
@@ -588,31 +592,28 @@ func finalizationRecords(plan migrate.FinalizePlan, ledger realize.Ledger) ([]mi
 			continue
 		}
 		replacement := replacements[edit.Kind+"\x00"+edit.ID]
-		// Inventory selected Cursor for this native and finalization verified
-		// rule coverage. Its replacement is part of the shared package block.
-		if edit.Kind == "rule" && strings.HasPrefix(edit.Path, ".cursor/rules/") {
-			replacement = "AGENTS.md"
-		}
-		if replacement == "" {
-			for key, candidate := range replacements {
-				if strings.HasSuffix(key, "\x00"+edit.ID) && (replacement == "" || candidate < replacement) {
-					replacement = candidate
-				}
-			}
+		// Cursor reads a companion's root block instead of writing its own rule file.
+		if replacement == "" && edit.Kind == "rule" && strings.HasPrefix(edit.Path, ".cursor/rules/") {
+			replacement = rootRules
 		}
 		removed = append(removed, migrate.RemovalRecord{Path: edit.Path, Kind: edit.Kind, ID: edit.ID, Hash: edit.Hash, Operation: edit.Operation, Replacement: replacement})
 	}
 	return removed, append([]migrate.RetentionRecord(nil), plan.Retained...)
 }
 
-func acrReplacementPath(target string) string {
+// acrReplacement returns the reserved acr__ path in target and the Tessl
+// artifact kind its parent directory holds.
+func acrReplacement(target string) (kind, replacement string) {
 	components := strings.Split(target, "/")
 	for index, component := range components {
 		if strings.Contains(component, "acr__") {
-			return strings.Join(components[:index+1], "/")
+			if index > 0 {
+				kind = map[string]string{"skills": "skill", "rules": "rule", "hooks": "hook"}[components[index-1]]
+			}
+			return kind, strings.Join(components[:index+1], "/")
 		}
 	}
-	return ""
+	return "", ""
 }
 
 func findStaleReferences(projectDirectory string, removed []migrate.RemovalRecord) (result []migrate.StaleReference, err error) {
