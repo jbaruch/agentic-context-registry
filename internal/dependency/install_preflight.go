@@ -27,6 +27,15 @@ type installPreflight struct {
 	command       cli.Command
 }
 type installPreflightKey struct{}
+type capabilityPackagesKey struct{}
+
+// WithCapabilityPackages lets the capability checks under ctx share one load
+// of each locked package. release removes the loaded trees.
+func WithCapabilityPackages(ctx context.Context) (_ context.Context, release func() error) {
+	shared := &installPreflight{packages: map[manifestKey]adapter.Package{}}
+	return context.WithValue(ctx, capabilityPackagesKey{}, shared), shared.release
+}
+
 type manifestKey struct{ source, digest string }
 
 // Resolution owns these temporary trees until selection planning has read them.
@@ -105,17 +114,27 @@ func (resolver *Resolver) CheckCapabilityPackages(ctx context.Context, root *os.
 	if p, ok := ctx.Value(installPreflightKey{}).(*installPreflight); ok {
 		verified = p.packages
 	}
+	shared, _ := ctx.Value(capabilityPackagesKey{}).(*installPreflight)
 	ctx = WithPackageCache(ctx, root, false)
 	var packages []adapter.Package
 	for _, locked := range state.Lock.Dependencies {
-		value, found := verified[manifestKey{locked.Source, locked.ContentHash}]
+		key := manifestKey{locked.Source, locked.ContentHash}
+		value, found := verified[key]
+		if !found && shared != nil {
+			value, found = shared.packages[key]
+		}
 		if !found {
 			pkg, cleanup, loadErr := resolver.MaterializeLockedAt(ctx, root.Name(), locked)
 			if loadErr != nil {
 				return loadErr
 			}
-			defer func() { err = WithPackageCleanup(err, cleanup()) }()
 			value = adapter.Package{Source: locked.Source, Manifest: pkg.Manifest, Root: os.DirFS(pkg.Root)}
+			if shared != nil {
+				shared.packages[key] = value
+				shared.cleanups = append(shared.cleanups, cleanup)
+			} else {
+				defer func() { err = WithPackageCleanup(err, cleanup()) }()
+			}
 		}
 		packages = append(packages, value)
 	}

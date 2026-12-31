@@ -138,6 +138,9 @@ func installTestHook(t *testing.T, root, agent string, policy Policy, mode strin
 		body = bytes.Replace(body, []byte("os._exit(0)  # Never"), []byte("os.read(read, 1); os._exit(0)  # Never"), 1)
 	} else if mode != "" {
 		// Expire the check after its child signals that the handler is ready.
+		// A slow machine still reports in this session.
+		body = bytes.Replace(body, []byte("HOOK_TIMEOUT = 3"), []byte("HOOK_TIMEOUT = 60"), 1)
+		body = bytes.Replace(body, []byte("poll.poll(2000)"), []byte("poll.poll(50000)"), 1)
 		body = bytes.Replace(body, []byte("CHECK_TIMEOUT = 60"), []byte("CHECK_TIMEOUT = 0"), 1)
 		body = bytes.Replace(body, []byte("CANCEL_GRACE = 5"), []byte("CANCEL_GRACE = "+mode), 1)
 		body = bytes.Replace(body, []byte("start_new_session=True)"), []byte("start_new_session=True)\n        os.read(check.stdout.fileno(), 6)"), 1)

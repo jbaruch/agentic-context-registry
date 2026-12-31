@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -445,7 +446,7 @@ func changeOutput(invocation cli.Invocation, result ChangeResult, notices []cli.
 		}
 	}
 	shown := result
-	if receipt := result.Receipt(invocation, false); receipt != "" {
+	if receipt := result.Receipt(invocation, nil); receipt != "" {
 		message = receipt + "\n" + message
 		// The receipt already describes this source's hold. Keep any sibling holds.
 		shown.Held = slices.DeleteFunc(slices.Clone(result.Held), func(source string) bool { return source == invocation.Source })
@@ -458,8 +459,8 @@ func changeOutput(invocation cli.Invocation, result ChangeResult, notices []cli.
 
 // Receipt names the package an install put in place, its version and source.
 // It is empty for other commands. A repeat that changed no lock row says
-// "Already" unless this run wrote files (written) and the package had none yet.
-func (result ChangeResult) Receipt(invocation cli.Invocation, written bool) string {
+// "Already" unless next, the ledger this run wrote, changed the package's files.
+func (result ChangeResult) Receipt(invocation cli.Invocation, next *realize.Ledger) string {
 	source := invocation.Source
 	if i := slices.IndexFunc(result.Dependencies, func(locked LockedDependency) bool {
 		return invocation.LocalPath != "" && locked.Kind == ResolutionLocal && locked.Path == invocation.LocalPath
@@ -480,7 +481,7 @@ func (result ChangeResult) Receipt(invocation cli.Invocation, written bool) stri
 		verb, past = "lock", "Locked"
 	}
 	switch {
-	case !result.Changed && (!written || hasFiles(*state, source)):
+	case !result.Changed && (next == nil || sameFiles(*state, *next, source)):
 		past = "Already " + strings.ToLower(past)
 	case invocation.DryRun:
 		past = "Would " + verb
@@ -508,12 +509,26 @@ func updatePreview(invocation cli.Invocation, result ChangeResult) string {
 	return ""
 }
 
-// hasFiles reports whether an earlier run wrote files for source.
-func hasFiles(state State, source string) bool {
-	ledger, err := realize.DecodeLedger(state.Lock.Realization)
-	return err == nil && slices.ContainsFunc(ledger.Targets, func(target realize.Target) bool {
-		return slices.ContainsFunc(target.Entries, func(entry realize.Entry) bool { return entry.Source == source })
-	})
+// sameFiles reports whether next records the files state records for source.
+func sameFiles(state State, next realize.Ledger, source string) bool {
+	before, err := realize.DecodeLedger(state.Lock.Realization)
+	return err == nil && maps.Equal(sourceFiles(before, source), sourceFiles(next, source))
+}
+
+type sourceFile struct {
+	path, hash string
+}
+
+func sourceFiles(ledger realize.Ledger, source string) map[sourceFile]bool {
+	files := map[sourceFile]bool{}
+	for _, target := range ledger.Targets {
+		for _, entry := range target.Entries {
+			if entry.Source == source {
+				files[sourceFile{target.Path, entry.ManagedHash}] = true
+			}
+		}
+	}
+	return files
 }
 
 // Details reports versions and barriers independently of the dependency write status.
