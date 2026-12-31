@@ -16,7 +16,8 @@ func runSkillIn(t *testing.T, project string, args ...string) (string, string, i
 	t.Helper()
 	cmd := exec.CommandContext(t.Context(), journeyBuiltBinary(t), args...)
 	cmd.Dir = project
-	cmd.Env = environmentWith("PATH", "")
+	// A shell sets PWD, which keeps the path as typed; macOS has TMPDIR behind a symlink.
+	cmd.Env = append(environmentWith("PATH", ""), "PWD="+project)
 	var out, diagnostics strings.Builder
 	cmd.Stdout, cmd.Stderr = &out, &diagnostics
 	var exit *exec.ExitError

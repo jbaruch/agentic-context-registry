@@ -88,7 +88,7 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 				lockOnly = &first.pkg
 			}
 		}
-		result.Notices = append(result.Notices, application.unselectedNotices(ctx, invocation.ProjectDirectory, invocation.Output, contents, lockOnly, application.interactive(invocation), invocation.Command == cli.CommandCheck)...)
+		result.Notices = append(result.Notices, application.unselectedNotices(ctx, invocation.ProjectDirectory, invocation.Output, contents, lockOnly, application.interactive(invocation), invocation.Command == cli.CommandCheck, readsPackages(invocation.Command))...)
 	}
 	return result, err
 }
@@ -221,6 +221,12 @@ func downgradeChoiceRequired(err error) bool {
 // inner application already returns.
 func (application *Application) interactive(invocation cli.Invocation) bool {
 	return application.prompter.Interactive() && !invocation.NonInteractive && invocation.Output != cli.OutputJSON
+}
+
+// readsPackages reports whether command already loads the locked packages,
+// so its advice may load them too; verify, outdated and resume do not.
+func readsPackages(command cli.Command) bool {
+	return realizesProject(command) || command == cli.CommandCheck
 }
 
 // realizesProject lists commands that apply the stored selection by default.

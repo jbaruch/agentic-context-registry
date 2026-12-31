@@ -204,7 +204,7 @@ func (layout SkillLayout) DuplicateSkills() []SelectionConflict {
 		// Cursor desktop coalesces workspace copies by their path below
 		// the agent root. Its CLI coalesces them by skill ID. Copilot
 		// CLI lists one entry per name across its project roots.
-		if agent == "cursor" || agent == "copilot" || len(trees) < 2 || layout.problems[agent] != nil {
+		if agent == "cursor" || agent == "copilot" || len(layout.confirmed(trees)) < 2 || layout.problems[agent] != nil {
 			continue
 		}
 		agents := []string{agent}
@@ -220,6 +220,22 @@ func (layout SkillLayout) DuplicateSkills() []SelectionConflict {
 		conflicts = append(conflicts, conflict)
 	}
 	return conflicts
+}
+
+// confirmed drops trees written only because their owner's settings are
+// unknown; Notices reports the extra copies those may add.
+func (layout SkillLayout) confirmed(trees []string) []string {
+	return slices.DeleteFunc(slices.Clone(trees), func(tree string) bool { return layout.fallbackTree(tree) != "" })
+}
+
+// fallbackTree names the owner of tree whose skill settings are unknown.
+func (layout SkillLayout) fallbackTree(tree string) string {
+	for _, owner := range SkillTreeOwners(tree) {
+		if layout.problems[owner] != nil {
+			return owner
+		}
+	}
+	return ""
 }
 
 func (layout SkillLayout) duplicateSkillRemedy(conflict SelectionConflict) string {
@@ -293,7 +309,17 @@ func (layout SkillLayout) Notices(projectDirectory string) []Notice {
 			notices = append(notices, Notice{Code: CodeSkillLayout, Message: fmt.Sprintf("%s skill settings could not be determined (%s). Run %s without --agent to provide %s.", name, err, cli.ProjectCommand(projectDirectory, "acr", "realize"), tree)})
 			continue
 		}
-		notices = append(notices, Notice{Code: CodeSkillLayout, Message: fmt.Sprintf("%s skill settings could not be determined (%s). Using %s so package skills remain available. Extra copies may be visible.", name, err, tree)})
+		var extra []string
+		for _, other := range slices.Sorted(maps.Keys(layout.loaded)) {
+			if trees := layout.loaded[other]; other != agent && other != "cursor" && other != "copilot" && len(trees) > 1 && slices.Contains(trees, tree) && layout.fallbackTree(tree) == agent {
+				extra = append(extra, agentNames[other])
+			}
+		}
+		copies := "Extra copies may be visible."
+		if len(extra) != 0 {
+			copies = strings.Join(extra, " and ") + " may show each skill twice."
+		}
+		notices = append(notices, Notice{Code: CodeSkillLayout, Message: fmt.Sprintf("%s skill settings could not be determined (%s). Using %s so package skills remain available. %s", name, err, tree, copies)})
 	}
 	return notices
 }

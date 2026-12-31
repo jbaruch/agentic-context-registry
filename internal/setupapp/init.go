@@ -407,7 +407,7 @@ func refusalConflict(refused *adapter.UnsupportedError) adapter.SelectionConflic
 }
 
 // unselectedNotices skips the advisory when project settings cannot be read.
-func (application *Application) unselectedNotices(ctx context.Context, projectDirectory string, output cli.OutputFormat, contents *cli.PackageContents, pkg *dependency.SetupPackage, interactive, check bool) []cli.Notice {
+func (application *Application) unselectedNotices(ctx context.Context, projectDirectory string, output cli.OutputFormat, contents *cli.PackageContents, pkg *dependency.SetupPackage, interactive, check, readsPackages bool) []cli.Notice {
 	configured, err := setup.Configured(projectDirectory)
 	if err != nil || !configured {
 		return nil
@@ -434,7 +434,7 @@ func (application *Application) unselectedNotices(ctx context.Context, projectDi
 	}
 	// --agent replaces the selection, so keep every stored agent in the suggestion.
 	layout := projectLayout(ctx, projectDirectory, stored, contents, pkg)
-	if application.check != nil && pkg == nil {
+	if application.check != nil && pkg == nil && readsPackages {
 		// Name no agent realize would refuse, so a refused agent is not offered again.
 		layout.ProjectConflicts = application.withRealizeRefusals(ctx, projectDirectory, stored.Agents, layout.ProjectConflicts)
 	}

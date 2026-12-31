@@ -307,5 +307,9 @@ func checkReceiptCoverage(ctx context.Context, root *os.Root, file realize.State
 		return nil
 	}
 	slices.Sort(paths)
+	if len(next.Targets) != 0 {
+		// The lock is intact; its selection no longer covers these earlier outputs.
+		return cli.Error{Code: "realization_conflict", ExitCode: cli.ExitConflict, Actionable: true}.WithMessage("%s lists files from an earlier selection that %s no longer owns: %s. Nothing was changed. Registered hooks can still run.\nMove them elsewhere or review them, then run the command again.", appliedPath, dependency.LockFilename, strings.Join(paths, ", "))
+	}
 	return cli.Error{Code: "realization_conflict", ExitCode: cli.ExitConflict, Actionable: true}.WithMessage("%s lacks ownership records for these files from %s: %s. Earlier hooks may still run.\nRestore the original lock from backup, or restore the original package versions and agents before running\n%s", dependency.LockFilename, appliedPath, strings.Join(paths, ", "), cli.ProjectCommand(cli.RecoveryProject(ctx, root.Name()), "acr", "install"))
 }

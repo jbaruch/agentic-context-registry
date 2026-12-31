@@ -473,7 +473,13 @@ func CheckMissingProjectLock(root *os.Root, platform string) error {
 		return err
 	}
 	// Report a declaration the command cannot read before the lock it lacks.
-	if _, _, err := LoadRootStateFiles(root); err != nil {
+	state, _, err := LoadRootStateFiles(root)
+	if err != nil {
+		return err
+	}
+	// A layout this host can never run gets the platform refusal, not a
+	// recovery for a lock it could not use anyway.
+	if err := CheckWindowsProjectState(state); err != nil {
 		return err
 	}
 	return MissingLockError(root.Name(), platform)

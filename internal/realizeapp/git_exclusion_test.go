@@ -193,7 +193,12 @@ func TestRealizeRefusesSiblingAfterGitWorktreeMove(t *testing.T) {
 	const child = "ACR_TEST_MOVED_EXCLUSION_OWNER"
 	const journalID = "moved-owner-fixture"
 	exerciseExclusionInterruption(t, child, journalID)
-	repo, worktrees := t.TempDir(), t.TempDir()
+	repo := t.TempDir()
+	// Recovery advice names the directory Git reports, with symlinks resolved.
+	worktrees, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	gitFixtureCommand(t, repo, "init", "-q")
 	gitFixtureCommand(t, repo, "-c", "user.name=Example", "-c", "user.email=example@example.org",
 		"-c", "commit.gpgsign=false", "commit", "--allow-empty", "-qm", "Seed")

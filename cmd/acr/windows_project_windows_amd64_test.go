@@ -270,6 +270,8 @@ func TestWindowsNativeCodexProjectRefusals(t *testing.T) {
 	}{
 		{"command", "codex", "not_implemented", "supported Unix host", cli.ExitOperational, []string{"update"}},
 		{"configured adapter", "cursor", "not_implemented", "only codex", cli.ExitOperational, []string{"install", source}},
+		{"unsupported layout without lock", "cursor", "not_implemented", "supported Unix host", cli.ExitOperational, []string{"realize"}},
+		{"uninstall without lock", "cursor", "not_implemented", "supported Unix host", cli.ExitOperational, []string{"uninstall", source}},
 		{"explicit adapter", "codex", "not_implemented", "configured Codex adapter", cli.ExitOperational, []string{"realize", "--agent", "cursor"}},
 		{"Unix hook", "codex", "incompatible_package", "Unix-only", cli.ExitConflict, []string{"install", hooks}},
 		{"OS allowlist", "codex", "incompatible_package", "does not allow this OS", cli.ExitConflict, []string{"install", unix}},

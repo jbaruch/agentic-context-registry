@@ -101,6 +101,10 @@ func TestFirstSetupWithholdsConflictingAgentsAndNamesThem(t *testing.T) {
 			project: []string{"codex"}, commands: []string{"grok"}, files: map[string]string{"AGENTS.override.md": "Project notes.\n"}, wantAgents: []string{"codex"},
 			wantNotice: []string{"detected_agent_not_selected: grok was detected", "Move AGENTS.override.md aside", "To select it, which leaves out codex, run:\nacr init --agent grok --project PROJECT"},
 		},
+		"installed antigravity where codex rules land in AGENTS.override.md": {
+			project: []string{"codex"}, commands: []string{"agy"}, files: map[string]string{"AGENTS.override.md": "Project notes.\n"}, wantAgents: []string{"codex"},
+			wantNotice: []string{"detected_agent_not_selected: antigravity was detected", "Move AGENTS.override.md aside"},
+		},
 		"project codex and grok with codex also installed in an override layout": {
 			detectTree: true, commands: []string{"codex"},
 			files:      map[string]string{"AGENTS.override.md": "Project notes.\n", ".grok/config.toml": ""},
