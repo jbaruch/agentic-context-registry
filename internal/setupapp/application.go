@@ -223,13 +223,13 @@ func (application *Application) interactive(invocation cli.Invocation) bool {
 	return application.prompter.Interactive() && !invocation.NonInteractive && invocation.Output != cli.OutputJSON
 }
 
-// realizesProject lists commands that apply the stored selection by default.
 // readsPackages reports whether command already loads the locked packages,
 // so its advice may load them too; verify, outdated and resume do not.
 func readsPackages(command cli.Command) bool {
 	return realizesProject(command) || command == cli.CommandCheck
 }
 
+// realizesProject lists commands that apply the stored selection by default.
 func realizesProject(command cli.Command) bool {
 	switch command {
 	case cli.CommandInstall, cli.CommandUpdate, cli.CommandUninstall, cli.CommandRealize:
