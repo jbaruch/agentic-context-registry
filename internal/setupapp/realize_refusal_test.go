@@ -36,7 +36,7 @@ func TestRealizeRefusalsWithholdOnlySelectionConflicts(t *testing.T) {
 	}{
 		"io failure": {err: &cli.Error{ExitCode: cli.ExitOperational, Code: "realization_failed", Message: "read .claude/skills/x/SKILL.md: permission denied",
 			Cause: fmt.Errorf("read: %w", fs.ErrPermission)}},
-		"stale copy": {err: &cli.Error{ExitCode: cli.ExitOperational, Code: "realization_failed", Message: "Extra discovered skills would remain: .cursor/skills/x/SKILL.md."}},
+		"stale copy": {err: &cli.Error{ExitCode: cli.ExitOperational, Code: "realization_failed", Message: "Git tracks old skill copies that an agent would load twice: .cursor/skills/x."}},
 		"conflict":   {err: &cli.Error{ExitCode: cli.ExitConflict, Code: "realization_conflict", Message: "two outputs claim one file."}, withheld: true},
 		"grok skill": {err: &cli.Error{ExitCode: cli.ExitOperational, Code: "realization_failed", Message: "Grok loads both a and b as \"review\".", Cause: realizeapp.ErrGrokSkillCollision}, withheld: true},
 	} {
