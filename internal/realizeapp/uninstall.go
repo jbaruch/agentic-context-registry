@@ -119,6 +119,9 @@ func (service *Service) uninstall(ctx context.Context, invocation cli.Invocation
 	// That is fine until the package's generated files are on disk anyway.
 	unrecorded := loadErr == nil && !missingLock && state.Lock.Realization == nil && outputsOnDisk(root, source)
 	if missingLock || unrecorded || loadErr != nil && !dependency.LockMatchesRollbackProject(root) {
+		if errors.Is(loadErr, dependency.ErrMissingProjectWithLock) {
+			return UninstallResult{}, loadErr
+		}
 		if loadErr != nil {
 			state.Project, err = dependency.LoadProject(root.Name())
 			if err != nil {
