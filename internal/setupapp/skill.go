@@ -212,7 +212,7 @@ func RunSkill(ctx context.Context, invocation cli.Invocation, host setup.Host, v
 			// Remove first, so the restore never meets ACR's own SKILL.md, and mv -n
 			// never overwrites a file that is already there.
 			restore := "acr skill remove" + scopeFlag(invocation) + " --agent " + strings.Join(p.agents, " --agent ") + " && " + string(diagnostic.ShellCommand("mv", "-n", backup, entry))
-			message.WriteString(diagnostic.Textf("%s: saved your skill as %s. To restore it, run:\n%s\n", strings.Join(p.agents, ", "), p.backupName, restore))
+			message.WriteString(diagnostic.Textf("%s: saved your skill as %s. To restore it, run:\n%s\n", strings.Join(p.agents, ", "), filepath.Base(backup), restore))
 			recovery.WriteString(diagnostic.Textf("Moved %s to %s. To restore it, run %s\n", entry, backup, diagnostic.ShellCommand("mv", "-n", backup, entry)))
 		}
 	}
