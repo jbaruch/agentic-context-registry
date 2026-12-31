@@ -527,12 +527,14 @@ func uninstallMessage(result UninstallResult, projectDirectory string, dryRun, l
 	switch {
 	case !result.hasOwnership:
 		message += "\nNo prior ownership record. Review any previously generated files before removing them manually."
-	case lockOnly && result.outputs > 0:
+	case lockOnly && result.outputs:
+		// No count: realize also retires shared hook runtimes, which only a
+		// full plan can attribute.
 		hooks := "None of them registers a hook."
 		if result.hooks {
 			hooks = "Registered hooks can still run."
 		}
-		message += fmt.Sprintf("\n%d generated %s still on disk. %s To remove them, run\n%s", result.outputs, plural(result.outputs, "file is", "files are"), hooks, cli.AgentProjectCommand(projectDirectory, result.unselected, "realize"))
+		message += fmt.Sprintf("\nIts generated files are still on disk. %s To remove them, run\n%s", hooks, cli.AgentProjectCommand(projectDirectory, result.unselected, "realize"))
 	case !lockOnly:
 		if destinations := receiptDestinations(verb+" from: ", result.Plan.Operations); destinations != "" {
 			message += "\n" + destinations
@@ -676,11 +678,4 @@ func realizationError(ctx context.Context, err error, invocation cli.Invocation)
 	failure.TextMessage = diagnostic.AdviceText(err)
 	failure.Actionable = gitActionable || command == cli.CommandPrepareExclusion && failure.TextMessage != ""
 	return failure
-}
-
-func plural(count int, one, many string) string {
-	if count == 1 {
-		return one
-	}
-	return many
 }

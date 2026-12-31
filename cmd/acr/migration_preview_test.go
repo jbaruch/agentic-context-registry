@@ -85,7 +85,7 @@ func TestMigrationPreviewShowsSelectedAgentsAndRemovalEffects(t *testing.T) {
 
 			before := snapshotProjectTree(t, root)
 			text := run("--dry-run")
-			if !strings.Contains(text, "Selected agents\n  \"codex\"\n") || !strings.Contains(text, fmt.Sprintf("  %s  %q\n", tc.label, hook)) {
+			if !strings.Contains(text, " Tessl packages for codex. Nothing was written.\n") || !strings.Contains(text, fmt.Sprintf("Earlier ACR output:\n  %s  %q\n", tc.label, hook)) {
 				t.Fatalf("terminal preview is missing selection or planned effect:\n%s", text)
 			}
 			assertTreeUnchanged(t, before, root, "terminal migration preview")

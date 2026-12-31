@@ -62,48 +62,15 @@ Run the read-only inventory and mapping rehearsal:
 $ acr migrate tessl --dry-run --map example/alpha=github:example/alpha@v1.0.0
 # fixture: tessl-consumer
 # exit: 0
-Coexistence dry-run. Finalization: ready
-
-Selected agents
-  "codex"
-
-Planned realization effects
-  create  ".agents/registry.lock"
-  create  ".codex/config.toml"
-  create  ".codex/hooks/acr-hook.py"
-  create  ".codex/hooks/acr__jbaruch__agentic-context-registry__freshness-session-start/session-start.sh"
-  create  "AGENTS.md"
-  create  "agents.yaml"
-
-Tool-owned
-  ".agents/registry.lock"  path
-  ".agents/registry.lock"  state
-  ".codex/config.toml"  path
-  ".codex/config.toml"  structured-entry "freshness-session-start"
-  ".codex/hooks/acr-hook.py"  file "hook-translator"
-  ".codex/hooks/acr-hook.py"  path
-  ".codex/hooks/acr__jbaruch__agentic-context-registry__freshness-session-start/session-start.sh"  file "freshness-session-start"
-  ".codex/hooks/acr__jbaruch__agentic-context-registry__freshness-session-start/session-start.sh"  path
-  "AGENTS.md"  managed-block "package-rules-079695046314d5b347dec80132e12540fa3ae12e7722722ebbf7aed212a13e6a"
-  "AGENTS.md"  path
-  "agents.yaml"  path
-  "agents.yaml"  state
-
-Tessl-owned (frozen)
-  ".tessl/RULES.md"  path
-  ".tessl/plugins/example/alpha"  package
-  "tessl.json"  manifest
-
-Unmanaged (preserved)
-  (none)
-
-Effective differences
-  (none)
+Would migrate 1 of 1 Tessl packages for codex. Nothing was written.
+Would write agents.yaml, .agents/registry.lock and generated files.
+To migrate, run
+acr migrate tessl --map 'example/alpha=github:example/alpha@v1.0.0'
 ```
 
-The result must report no unexpected effective differences. `--dry-run` writes nothing. ACR packages the project already installed are carried through untouched, so a gradual migration can run beside them. If nonempty pre-existing ACR state selects different agents, or requests a different version of a package the mapping names, the command exits `1` with `project_state_conflict`; run `acr migrate tessl --dry-run --json` and follow the diagnostic. A dependency request conflict names the source and both requests, with an explicit `--map` override to keep the current request. Keep the other original migration options when retrying. For agent-selection or lock conflicts, review the corresponding `agents.yaml` or `.agents/registry.lock` state before retrying. If `outdated` or `none` reports `unmapped_package`, follow [stage 2](#stage-2-resolve-missing-mappings). Empty or absent state is synthesized, so prior initialization is neither required nor desirable.
+The preview names what migration would write and says whether Tessl could be removed afterwards; `--json` lists every effective difference. `--dry-run` writes nothing. ACR packages the project already installed are carried through untouched, so a gradual migration can run beside them. If nonempty pre-existing ACR state selects different agents, or requests a different version of a package the mapping names, the command exits `1` with `project_state_conflict`; run `acr migrate tessl --dry-run --json` and follow the diagnostic. A dependency request conflict names the source and both requests, with an explicit `--map` override to keep the current request. Keep the other original migration options when retrying. For agent-selection or lock conflicts, review the corresponding `agents.yaml` or `.agents/registry.lock` state before retrying. If `outdated` or `none` reports `unmapped_package`, follow [stage 2](#stage-2-resolve-missing-mappings). Empty or absent state is synthesized, so prior initialization is neither required nor desirable.
 
-On disk now: nothing changed; the report shows the ACR state and native plan that coexistence would create.
+On disk now: nothing changed; the preview names the files coexistence would write.
 
 ## Stage 2: resolve missing mappings
 
@@ -115,43 +82,10 @@ For an explicit mapping, use the Tessl workspace/package identity as `FROM` and 
 $ acr migrate tessl --dry-run --map example/alpha=github:example/alpha@v1.0.0
 # fixture: tessl-unmapped
 # exit: 0
-Coexistence dry-run. Finalization: ready
-
-Selected agents
-  "codex"
-
-Planned realization effects
-  create  ".agents/registry.lock"
-  create  ".codex/config.toml"
-  create  ".codex/hooks/acr-hook.py"
-  create  ".codex/hooks/acr__jbaruch__agentic-context-registry__freshness-session-start/session-start.sh"
-  create  "AGENTS.md"
-  create  "agents.yaml"
-
-Tool-owned
-  ".agents/registry.lock"  path
-  ".agents/registry.lock"  state
-  ".codex/config.toml"  path
-  ".codex/config.toml"  structured-entry "freshness-session-start"
-  ".codex/hooks/acr-hook.py"  file "hook-translator"
-  ".codex/hooks/acr-hook.py"  path
-  ".codex/hooks/acr__jbaruch__agentic-context-registry__freshness-session-start/session-start.sh"  file "freshness-session-start"
-  ".codex/hooks/acr__jbaruch__agentic-context-registry__freshness-session-start/session-start.sh"  path
-  "AGENTS.md"  managed-block "package-rules-079695046314d5b347dec80132e12540fa3ae12e7722722ebbf7aed212a13e6a"
-  "AGENTS.md"  path
-  "agents.yaml"  path
-  "agents.yaml"  state
-
-Tessl-owned (frozen)
-  ".tessl/RULES.md"  path
-  ".tessl/plugins/example/alpha"  package
-  "tessl.json"  manifest
-
-Unmanaged (preserved)
-  (none)
-
-Effective differences
-  (none)
+Would migrate 1 of 1 Tessl packages for codex. Nothing was written.
+Would write agents.yaml, .agents/registry.lock and generated files.
+To migrate, run
+acr migrate tessl --map 'example/alpha=github:example/alpha@v1.0.0'
 ```
 
 For many mappings, commit a YAML file and pass `--mapping-file PATH`. CLI `--map` values take precedence over the file, which takes precedence over repository evidence in the package manifest. An invalid source or a malformed `SOURCE@` target in `--map` or that file is `usage` and exits 2. A file that cannot be read or decoded, or that names a package that is not a workspace/package identity, stays `mapping_file_invalid` and exits 1. `usage`, `mapping_conflict`, `mapping_file_invalid`, `source_not_published`, `tessl_version_unavailable`, and `ambiguous_tessl_version` all write nothing; use the exact retry in [Troubleshooting](troubleshooting.md#missing-source-mappings-and-migration).
@@ -174,13 +108,13 @@ acr migrate tessl --map 'example/alpha=github:example/alpha@v1.0.0' --finalize -
 Wrote .agents/.gitignore.
 ```
 
-The text report of an apply is a summary: what migrated, any `agents.yaml` `schemaVersion` change, warnings, and the next command. The full ownership inventory is in `--json` and in the `--dry-run` text.
+The text of a preview, an apply and a finalization is a summary: what migrates or is removed, any `agents.yaml` `schemaVersion` change, warnings, and the next command. The full ownership inventory is in `--json`.
 
 This one journaled transaction writes `agents.yaml`, `.agents/registry.lock`, and ACR-owned native files or managed entries. It never edits `tessl.json`, `.tessl/**`, `tessl__*` native output, Tessl-owned host spans or objects, or the Tessl-managed `.gitignore` span. During coexistence, equivalent Tessl and ACR hooks can both fire; a `duplicate-effect` notice names each pair.
 
 Commit `agents.yaml`. Consumer migration keeps the project's freshness policy unless you pass `--freshness install`, and defaults to `install` when no policy is set. Under `install`, migration replaces exact versions from `tessl.json` with `latest`. It uses the mapped GitHub release or, without a mapping, the public Tessl registry. Explicit mapping versions and vendor choices take precedence. ACR also records missing `tessl:` snapshots for existing `latest` requests.
 
-A `gitignored_state` notice names the ignored ACR path and the exact `<file>:<line>` rule. ACR never edits the reported rule. An apply's text omits the notice when the rule is ACR's own lock policy in `.agents/.gitignore`; `--json` keeps it. Un-ignore `agents.yaml` before committing. The lock follows the [freshness policy](dependencies.md#committing-the-lockfile). With tracked realization or with `outdated` or `none`, un-ignore `.agents/registry.lock` and commit it so fresh clones can use the reviewed pins. Under `install` without tracking, the lock is ignored runtime state, and a fresh clone can resolve a different Tessl snapshot with bare `acr install`. Choose `outdated` or `none` to share reviewed Tessl pins with fresh clones. When coexistence apply stores a policy, ACR writes the matching rule in `.agents/.gitignore`. Generated-only native output may remain covered by ACR's local `.git/info/exclude` block.
+A `gitignored_state` notice names the ignored ACR path and the exact `<file>:<line>` rule. ACR never edits the reported rule. A summary omits the notice when the rule is ACR's own: its lock policy in `.agents/.gitignore` or its block in `.git/info/exclude`. `--json` keeps it. Un-ignore `agents.yaml` before committing. The lock follows the [freshness policy](dependencies.md#committing-the-lockfile). With tracked realization or with `outdated` or `none`, un-ignore `.agents/registry.lock` and commit it so fresh clones can use the reviewed pins. Under `install` without tracking, the lock is ignored runtime state, and a fresh clone can resolve a different Tessl snapshot with bare `acr install`. Choose `outdated` or `none` to share reviewed Tessl pins with fresh clones. When coexistence apply stores a policy, ACR writes the matching rule in `.agents/.gitignore`. Generated-only native output may remain covered by ACR's local `.git/info/exclude` block.
 
 On disk now: Tessl remains fully installed and byte-identical; ACR state and equivalent ACR-native output coexist beside it.
 
@@ -207,46 +141,11 @@ If no publishable repository exists, vendor instead of inventing one:
 $ acr migrate tessl --vendor-unmapped --dry-run
 # fixture: tessl-unmapped
 # exit: 0
-Coexistence dry-run. Finalization: ready
-
-Selected agents
-  "codex"
-
-Planned realization effects
-  create  ".agents/registry.lock"
-  create  ".codex/config.toml"
-  create  ".codex/hooks/acr-hook.py"
-  create  ".codex/hooks/acr__jbaruch__agentic-context-registry__freshness-session-start/session-start.sh"
-  create  "AGENTS.md"
-  create  "agents.yaml"
-
-Vendored packages
-  "vendor:example/alpha"  ".agents/vendor/example/alpha"  sha256:81361af9a7ca2ed3c7c1a60d0be09dd70c937de200c8b6691939e30091ddf0e8
-
-Tool-owned
-  ".agents/registry.lock"  path
-  ".agents/registry.lock"  state
-  ".codex/config.toml"  path
-  ".codex/config.toml"  structured-entry "freshness-session-start"
-  ".codex/hooks/acr-hook.py"  file "hook-translator"
-  ".codex/hooks/acr-hook.py"  path
-  ".codex/hooks/acr__jbaruch__agentic-context-registry__freshness-session-start/session-start.sh"  file "freshness-session-start"
-  ".codex/hooks/acr__jbaruch__agentic-context-registry__freshness-session-start/session-start.sh"  path
-  "AGENTS.md"  managed-block "package-rules-7f6107c52799dbf2b867d54d4a5b9e58a6c7930673eedd727f233b505679b274"
-  "AGENTS.md"  path
-  "agents.yaml"  path
-  "agents.yaml"  state
-
-Tessl-owned (frozen)
-  ".tessl/RULES.md"  path
-  ".tessl/plugins/example/alpha"  package
-  "tessl.json"  manifest
-
-Unmanaged (preserved)
-  (none)
-
-Effective differences
-  (none)
+Would migrate 1 of 1 Tessl packages for codex. Nothing was written.
+Would write agents.yaml, .agents/registry.lock and generated files.
+Would copy "vendor:example/alpha" to ".agents/vendor/example/alpha".
+To migrate, run
+acr migrate tessl --vendor-unmapped
 ```
 
 Review the destination `.agents/vendor/<workspace>/<package>`, then rerun without `--dry-run`. ACR copies only verified regular files, records a `vendor:` declaration and lock, and realizes from that immutable local tree. Commit the vendor tree and explicitly un-ignore it if needed. Direct `install`, `update`, or `resume` of a `vendor:` source is refused; later replace it with an equivalent GitHub package by rerunning migration with `--map`.
@@ -284,16 +183,7 @@ Before finalizing, commit `tessl.json`, any vendored source, ACR state, and shar
 $ acr migrate tessl --finalize --dry-run --map example/alpha=github:example/alpha@v1.0.0
 # fixture: tessl-ready
 # exit: 0
-Preview only. Would remove 5 Tessl files. Nothing was written or removed.
-
-Planned removals
-  delete  ".tessl/RULES.md"  sha256:1b91b877fcdf100880f19c36a4d553538166847a64fdd408d25c03f3a5a0ead6
-  delete  ".tessl/plugins/example/alpha/.tessl-plugin/plugin.json"  sha256:d2ff16943084693aa7196d8e35e34a715dbbe7d71578f3348ddd0517e4f4466c
-  delete  ".tessl/plugins/example/alpha/rules/always.md"  sha256:0d27e6ca0cab3116cb162ce773e30af203f1f192dc880a7bad7a612fb42f857e
-  delete  ".tessl/plugins/example/alpha/tile.json"  sha256:0f207e08919b52387afe7a3b7644497dd7d87db26dc44aa028d3f57d39376058
-  delete  "tessl.json"  sha256:1e803810bc95587d2b50bb2c9b2ccd63f49931ba40de772f67bb336ba5223204
-NOTE gitignored_state: ".agents/registry.lock"
-    ignored by ".agents/.gitignore:3"
+Preview only. Would remove 5 Tessl files from .tessl/ and tessl.json. Nothing was written or removed.
 Run
 acr migrate tessl --map 'example/alpha=github:example/alpha@v1.0.0' --finalize
 ```
@@ -302,7 +192,7 @@ acr migrate tessl --map 'example/alpha=github:example/alpha@v1.0.0' --finalize
 
 Finalization removes only positively identified Tessl files, managed spans, and objects; preserves unrelated siblings and every MCP entry it cannot prove; re-anchors affected ledger `OutputHash` values; removes `tessl.json` last and writes `.agents/registry.lock` last.
 
-When several entries are retained in one file, the text report lists the file once and numbers the entries underneath, showing each entry's reason and ID when available. The numbers start at 1 for each file and follow that file's record order in JSON, which preserves the full IDs.
+Finalization text says what it removed, lists anything kept in place and tracked lines that still name Tessl, and prints `acr check` to confirm the result. When several entries are retained in one file, the text report lists the file once and numbers the entries underneath, showing each entry's reason and ID when available. The numbers start at 1 for each file and follow that file's record order in JSON, which preserves the full IDs.
 
 An ordinary Tessl consumer also carries `.agents/skills/tessl__*` links and a `tessl` MCP server. Both are retired in the same transaction, each against its own positive evidence, and both are described in [Migration](migration.md#shared-skill-surface). After the cutover the consumer keeps every skill: `.agents/skills/acr__…` for a generic reader, plus the per-agent tree of each selected client. Nothing on that surface starts `tessl`, so a consumer works with the executable removed from `PATH` entirely.
 

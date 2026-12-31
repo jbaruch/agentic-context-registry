@@ -212,13 +212,22 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 		return cli.Result{Message: migrate.FormatCoexistenceText(report), Value: report}, failure
 	}
 	applied := !invocation.Finalize && !invocation.DryRun && report.Mode == "coexistence" && len(report.Mappings) != 0
-	message := migrate.FormatCoexistenceText(report)
+	message, summarized := migrate.FormatChangeSummary(report)
 	if applied {
 		message = migrate.FormatMigrated(report)
+	} else if !summarized {
+		message = migrate.FormatCoexistenceText(report)
 	}
 	previewedRemoval := invocation.Finalize && invocation.DryRun
 	alreadyMigrated := !invocation.Finalize && !invocation.DryRun && !report.Wrote
 	switch {
+	case summarized && !invocation.Finalize && invocation.DryRun:
+		invocation.DryRun = false
+		message += diagnostic.Textf("To migrate, run\n%s\n", invocation.AuthorCommand())
+	case summarized && report.Mode == "finalized":
+		check := invocation
+		check.Command = cli.CommandCheck
+		message += diagnostic.Textf("To check the result, run\n%s\n", check.AuthorCommand())
 	case !report.FinalizationReady && !invocation.Finalize:
 		invocation.Finalize, invocation.DryRun = true, true
 		lead := "To see what keeps Tessl in place, run"
