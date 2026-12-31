@@ -1146,6 +1146,18 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		}
 		nextState := state
 		completeTracked := tracked && len(selected) == 0
+		if tracked && removal != nil && expected.Lock.Realization != nil {
+			// Removing a package from a complete realization leaves a complete one.
+			before, err := realize.DecodeLedger(expected.Lock.Realization)
+			if err != nil {
+				return nil, err
+			}
+			recorded, err := realizationHash(expected, before)
+			if err != nil {
+				return nil, err
+			}
+			completeTracked = recorded == expected.Lock.RealizationHash
+		}
 		if completeTracked || !reflect.DeepEqual(committed, merged) {
 			encoded, err := realize.EncodeLedger(merged)
 			if err != nil {
