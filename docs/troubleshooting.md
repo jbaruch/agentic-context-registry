@@ -211,6 +211,9 @@ The refusal code `git_access_failed` can also accompany a successful `acr init`.
 | `skill_layout` | An agent’s skill settings could not be read. The notice names the tree ACR used so package skills stay available, which may show extra copies. In a project that tracks realized files, it names the setting that hides package skills from an agent on this machine. See [Skill layout](adapters.md#skill-layout). |
 | `retired_skill_copy_removed` | In a project that commits its generated files, ACR deleted skill copies no agent needs. Commit the deletions. |
 | `tracked_shared_skill_retained` | ACR no longer uses this shared skill file, but Git tracks it. Run the command in the notice, then `acr realize`. |
+| `schema_upgrade_pending` | A preview found that `agents.yaml` needs a newer format. The real command upgrades it. |
+| `schema_upgraded` | ACR upgraded `agents.yaml` to the format this project needs. Commit the change. |
+| `transaction_rolled_back` | ACR undid an earlier interrupted command before running this one. No action is needed. |
 | `skill_path_unknown` | The user skill directory could not be determined for the named agent. ACR skipped that agent. |
 | `skill_stage_scan_failed` | ACR could not list staging directories at the reported path. Check access to that directory and inspect it for personal files before deleting any staging directory. |
 | `skill_stage_kept` | ACR kept a staging directory that may contain personal files. Check the reported path for edits before deleting it. |
