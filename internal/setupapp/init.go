@@ -357,7 +357,7 @@ func refusedSelection(conflicts []adapter.SelectionConflict, given string) strin
 // withRealizeRefusals adds the locked packages' realization refusal for a
 // selection that adds agents, so the offer names no command realize refuses.
 // A check that cannot run withholds nothing: the advisory must not fail a command.
-// Each selection is checked once.
+// Each selection is checked once; ctx can share the locked packages between checks.
 func (application *Application) withRealizeRefusals(ctx context.Context, projectDirectory string, stored []string, base func([]string) []adapter.SelectionConflict) func([]string) []adapter.SelectionConflict {
 	ctx = realizeapp.WithSelectionChoice(ctx, nil)
 	answers := map[string][]adapter.SelectionConflict{}
@@ -411,7 +411,7 @@ func refusalConflict(refused *adapter.UnsupportedError) adapter.SelectionConflic
 }
 
 // unselectedNotices skips the advisory when project settings cannot be read.
-func (application *Application) unselectedNotices(ctx context.Context, projectDirectory string, output cli.OutputFormat, contents *cli.PackageContents, pkg *dependency.SetupPackage, interactive, readsPackages bool) []cli.Notice {
+func (application *Application) unselectedNotices(ctx context.Context, projectDirectory string, output cli.OutputFormat, contents *cli.PackageContents, pkg *dependency.SetupPackage, interactive, readsPackages bool) (notices []cli.Notice) {
 	configured, err := setup.Configured(projectDirectory)
 	if err != nil || !configured {
 		return nil
@@ -447,7 +447,13 @@ func (application *Application) unselectedNotices(ctx context.Context, projectDi
 	layout := projectLayout(ctx, projectDirectory, stored, contents, pkg)
 	if application.check != nil && pkg == nil {
 		// Name no agent realize would refuse, so a refused agent is not offered again.
-		layout.ProjectConflicts = application.withRealizeRefusals(ctx, projectDirectory, stored.Agents, layout.ProjectConflicts)
+		checkContext, release := dependency.WithCapabilityPackages(ctx)
+		defer func() {
+			if err := release(); err != nil {
+				notices = append(notices, cli.Notice{Code: "package_cleanup_failed", Message: "could not remove temporary package files: " + err.Error()})
+			}
+		}()
+		layout.ProjectConflicts = application.withRealizeRefusals(checkContext, projectDirectory, stored.Agents, layout.ProjectConflicts)
 	}
 	proposed, withheld := setup.Compatible(stored.Agents, omitted, layout)
 	var missing []string
