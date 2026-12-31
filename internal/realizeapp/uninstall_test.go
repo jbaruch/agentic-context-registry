@@ -1383,6 +1383,14 @@ func TestUninstallPlanReceipt(t *testing.T) {
 				if head != verb+" "+firstSource+"@v1.0.0 for "+strings.Join(agents, ", ")+"." || !strings.HasPrefix(rest, verb+" from: ") {
 					t.Errorf("receipt %q", receipt)
 				}
+				// An unchanged tracked file is named as kept, not as removed.
+				keep := "Kept "
+				if receipt == preview {
+					keep = "Would keep "
+				}
+				if line := keep + kept + ": Git tracks it. ACR no longer manages it."; (kept != "") != strings.Contains(receipt, "\n"+line) {
+					t.Errorf("receipt should say %q only for a tracked file: %q", line, receipt)
+				}
 			}
 		})
 	}

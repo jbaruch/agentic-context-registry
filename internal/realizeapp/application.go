@@ -542,8 +542,25 @@ func uninstallMessage(ctx context.Context, result UninstallResult, projectDirect
 		}
 		message += fmt.Sprintf("\nIts generated files are still on disk. %s To remove them, run\n%s", hooks, cleanup)
 	case !lockOnly:
-		if destinations := receiptDestinations(verb+" from: ", result.Plan.Operations); destinations != "" {
+		// A tracked file whose bytes did not change stays; only ownership ends.
+		var removedOperations []realize.Operation
+		var kept []string
+		for _, operation := range result.Plan.Operations {
+			if operation.Kind == realize.OperationRemove && operation.AfterHash != "" && operation.BeforeHash == operation.AfterHash && agentFileChange(operation) {
+				kept = append(kept, diagnostic.Escape(operation.Path))
+			} else {
+				removedOperations = append(removedOperations, operation)
+			}
+		}
+		if destinations := receiptDestinations(verb+" from: ", removedOperations); destinations != "" {
 			message += "\n" + destinations
+		}
+		if len(kept) > 0 {
+			keep := "Kept "
+			if dryRun {
+				keep = "Would keep "
+			}
+			message += "\n" + keep + strings.Join(slices.Sorted(slices.Values(kept)), ", ") + ": Git tracks it. ACR no longer manages it."
 		}
 	}
 	return message
