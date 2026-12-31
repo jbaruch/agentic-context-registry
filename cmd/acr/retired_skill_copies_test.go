@@ -276,3 +276,56 @@ func TestTrackedProjectKeepsDroppedAgentFiles(t *testing.T) {
 	readProjectText(t, project.root, skill)
 	project.run(0, "check")
 }
+
+// CLAUDE.md and AGENTS.md that hold only ACR's text go with the agent or
+// package that needed them, in one run. The user's text always stays.
+func TestTrackedProjectRemovesEmptiedInstructionFiles(t *testing.T) {
+	for _, test := range []struct {
+		name, note   string
+		agents, keep []string
+		gone         []string
+	}{
+		{name: "both files", agents: []string{"claude-code", "cursor"}, keep: []string{"cursor"}, gone: []string{"CLAUDE.md", "AGENTS.md"}},
+		{name: "rules stay for the others", agents: []string{"claude-code", "antigravity", "grok"}, keep: []string{"antigravity", "grok"}, gone: []string{"CLAUDE.md"}},
+		{name: "own text", note: "# Mine\n\nKeep this.\n", agents: []string{"claude-code", "cursor"}, keep: []string{"cursor"}},
+		{name: "uninstall", agents: []string{"claude-code", "codex"}, gone: []string{"CLAUDE.md", "AGENTS.md"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			project := newGitJourneyProject(t)
+			if test.note != "" {
+				writeProjectText(t, project.root, "CLAUDE.md", test.note)
+			}
+			choose := func(ids []string) []string {
+				args := []string{"init", "--non-interactive"}
+				for _, id := range ids {
+					args = append(args, "--agent", id)
+				}
+				return args
+			}
+			project.run(0, append(choose(test.agents), "--track", "--freshness", "none")...)
+			dir := t.TempDir()
+			writeProjectText(t, dir, "agent-plugin.yaml", "schemaVersion: 1\nname: example/rules\nversion: 1.0.0\nsource:\n  repository: https://github.com/example/rules\nartifacts:\n  rules:\n    - id: house\n      path: rules/house.md\n      activation:\n        mode: always\n")
+			writeProjectText(t, dir, "rules/house.md", "# House\n\nBe brief.\n")
+			project.run(0, "install", "file:"+dir, "--non-interactive")
+			runDocsGit(t, project.root, "add", "-f", ".")
+			if test.keep == nil {
+				project.run(0, "uninstall", "example/rules")
+				project.run(0, "verify")
+			} else {
+				project.run(0, choose(test.keep)...)
+				project.run(0, "realize")
+			}
+			project.run(0, "check")
+			for _, name := range test.gone {
+				if _, err := os.Lstat(filepath.Join(project.root, name)); !os.IsNotExist(err) {
+					t.Fatalf("%s remains: %v", name, err)
+				}
+			}
+			if test.note != "" {
+				if got := readProjectText(t, project.root, "CLAUDE.md"); !strings.HasPrefix(got, test.note) || strings.Contains(got, "acr:begin") {
+					t.Fatalf("CLAUDE.md = %q", got)
+				}
+			}
+		})
+	}
+}
