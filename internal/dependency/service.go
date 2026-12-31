@@ -544,7 +544,7 @@ func (service *Service) Resume(ctx context.Context, root, source string, dryRun 
 				return ChangeResult{}, err
 			}
 		}
-		return ChangeResult{}, &NotHeldError{Source: source, Requested: state.Project.Dependencies[index].Requested}
+		return ChangeResult{}, &NotHeldError{Source: source, Requested: state.Project.Dependencies[index].Requested, Dependencies: state.Lock.Dependencies}
 	}
 	before := cloneState(state)
 	state.Project.Dependencies[index].Hold = nil
@@ -565,7 +565,10 @@ func (service *Service) Resume(ctx context.Context, root, source string, dryRun 
 }
 
 // NotHeldError reports a resume of a dependency that has no rollback hold.
-type NotHeldError struct{ Source, Requested string }
+type NotHeldError struct {
+	Source, Requested string
+	Dependencies      []LockedDependency
+}
 
 // Error names the missing hold.
 func (err *NotHeldError) Error() string {

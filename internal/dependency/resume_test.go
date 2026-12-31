@@ -306,3 +306,34 @@ func TestResumeUnheldRefusesPendingTransaction(t *testing.T) {
 		t.Fatalf("Resume() over a pending transaction = %v, want a recovery error", err)
 	}
 }
+
+func TestResumeUnheldLocalDependencyReportsItsDirectoryAndRows(t *testing.T) {
+	project, source, service, _ := localFixture(t)
+	installed, err := service.InstallLocal(context.Background(), project, source, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	locked := installed.Dependencies[0].Source
+	for _, args := range [][]string{{"resume", locked, "--project", project}, {"resume", locked, "--project", project, "--json"}} {
+		var stdout, stderr bytes.Buffer
+		if code := cli.New(&stdout, &stderr, NewApplication(&fakeGitHub{}), cli.Build{Version: "test"}).Run(context.Background(), args); code != cli.ExitSuccess {
+			t.Fatalf("%v exit = %d, stderr = %q", args, code, stderr.String())
+		}
+		out := stdout.String()
+		if strings.Contains(out, "pinned") || strings.Contains(out, `"dependencies":null`) {
+			t.Fatalf("%v output = %s", args, out)
+		}
+		if args[len(args)-1] == "--json" {
+			var envelope struct {
+				Result struct {
+					Dependencies []LockedDependency `json:"dependencies"`
+				} `json:"result"`
+			}
+			if err := json.Unmarshal(stdout.Bytes(), &envelope); err != nil || len(envelope.Result.Dependencies) != 1 {
+				t.Fatalf("json = %s, %v", out, err)
+			}
+		} else if !strings.Contains(out, "follows its local directory") {
+			t.Fatalf("text = %s", out)
+		}
+	}
+}
