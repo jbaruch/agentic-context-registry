@@ -357,13 +357,11 @@ func refusedSelection(conflicts []adapter.SelectionConflict, given string) strin
 // withRealizeRefusals adds the locked packages' realization refusal for a
 // selection that adds agents, so the offer names no command realize refuses.
 // A check that cannot run withholds nothing: the advisory must not fail a command.
+// Each selection is checked once.
 func (application *Application) withRealizeRefusals(ctx context.Context, projectDirectory string, stored []string, base func([]string) []adapter.SelectionConflict) func([]string) []adapter.SelectionConflict {
 	ctx = realizeapp.WithSelectionChoice(ctx, nil)
-	return func(agents []string) []adapter.SelectionConflict {
-		conflicts := base(agents)
-		if len(conflicts) != 0 || slices.Equal(setup.Union(agents), setup.Union(stored)) {
-			return conflicts
-		}
+	answers := map[string][]adapter.SelectionConflict{}
+	refusal := func(agents []string) []adapter.SelectionConflict {
 		root, err := os.OpenRoot(projectDirectory)
 		if err != nil {
 			return nil
@@ -379,6 +377,17 @@ func (application *Application) withRealizeRefusals(ctx context.Context, project
 			return nil
 		}
 		return []adapter.SelectionConflict{refusalConflict(refused)}
+	}
+	return func(agents []string) []adapter.SelectionConflict {
+		conflicts := base(agents)
+		if len(conflicts) != 0 || slices.Equal(setup.Union(agents), setup.Union(stored)) {
+			return conflicts
+		}
+		key := strings.Join(setup.Union(agents), ",")
+		if _, ok := answers[key]; !ok {
+			answers[key] = refusal(agents)
+		}
+		return answers[key]
 	}
 }
 
