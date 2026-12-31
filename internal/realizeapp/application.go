@@ -225,14 +225,7 @@ func (application *Application) resolveThenRealize(ctx context.Context, invocati
 		message += "\nWrote " + strings.Join(realized.setupFiles, " and ") + "."
 	}
 	changes := changeCount(realized.Plan)
-	var written, removed []realize.Operation
-	for _, operation := range realized.Plan.Operations {
-		if operation.Kind == realize.OperationRemove {
-			removed = append(removed, operation)
-		} else {
-			written = append(written, operation)
-		}
-	}
+	written, removed := splitRemoved(realized.Plan)
 	if destinations := receiptDestinations(written); destinations != "" {
 		message += "\n" + destinations
 	}
