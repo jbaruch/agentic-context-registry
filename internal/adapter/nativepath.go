@@ -650,6 +650,10 @@ func namespacedOutput(id, target string, owner OwnerRef) bool {
 	if root == "" {
 		return false
 	}
+	if id == "cursor" && owner.Kind == ArtifactRule {
+		name, err := NativeArtifactFilename(owner.Source, owner.ArtifactID, ".mdc")
+		return err == nil && target == root+"/rules/"+name
+	}
 	name, err := NativeArtifactName(owner.Source, owner.ArtifactID)
 	if err != nil {
 		return false

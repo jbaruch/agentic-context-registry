@@ -759,12 +759,14 @@ func TestRebuiltLockMovesCodexSkillsToSharedTree(t *testing.T) {
 	}
 }
 
+// Codex shares AGENTS.md, so Cursor reads the root block and must retire the
+// unverified .mdc. A Cursor-only project instead adopts its reserved path.
 func TestLostLedgerDetectsLegacyCursorRuleBeforeWriting(t *testing.T) {
-	root, _, app := uninstallFixture(t, []string{"cursor"}, firstSource)
+	root, _, app := uninstallFixture(t, []string{"codex", "cursor"}, firstSource)
 	const legacy = ".cursor/rules/acr__example__first__guidance.mdc"
 	writeFixture(t, filepath.Join(root, legacy), []byte("My legacy rule\n"), 0644)
 	before := hashProjectTree(t, root)
-	if _, err := app.service.Run(isolatedSkillContext(t), root, nil, realize.ModeApply); err == nil || !strings.Contains(err.Error(), legacy) || !reflect.DeepEqual(before, hashProjectTree(t, root)) {
+	if _, err := app.service.Run(isolatedSkillContext(t), root, nil, realize.ModeApply); err == nil || !strings.Contains(err.Error(), legacy) || !strings.Contains(err.Error(), "former Cursor projection") || !reflect.DeepEqual(before, hashProjectTree(t, root)) {
 		t.Fatalf("first realization with unverified legacy rule: %v", err)
 	}
 }
