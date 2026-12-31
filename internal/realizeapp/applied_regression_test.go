@@ -680,7 +680,7 @@ func TestAppliedReceiptDoesNotExpandUninstallCoverage(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), ".cursor/skills/") {
 		t.Fatalf("uninstall failed to report the receipt-only Cursor outputs: %v", err)
 	}
-	if strings.Contains(err.Error(), "Restore the original lock") || !strings.Contains(err.Error(), "earlier selection") {
+	if strings.Contains(err.Error(), "Restore the original lock") || !strings.Contains(err.Error(), "earlier selection") || !strings.Contains(err.Error(), "Registered hooks can still run.") {
 		t.Fatalf("an intact lock must not be told to restore a backup: %v", err)
 	}
 	if !reflect.DeepEqual(before, hashProjectTree(t, a)) {

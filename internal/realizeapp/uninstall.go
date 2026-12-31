@@ -109,6 +109,11 @@ func (service *Service) uninstall(ctx context.Context, invocation cli.Invocation
 		defer func() { err = errors.Join(err, project.Close()) }()
 	}
 	state, before, loadErr := dependency.LoadRootStateForEdit(root)
+	if loadErr == nil {
+		if err := dependency.CheckWindowsProjectState(state); err != nil {
+			return UninstallResult{}, err
+		}
+	}
 	missingLock := loadErr == nil && !before[1].BeforeExists
 	// A lock rebuilt without realization pins versions but records no outputs.
 	// That is fine until the package's generated files are on disk anyway.
@@ -141,9 +146,6 @@ func (service *Service) uninstall(ctx context.Context, invocation cli.Invocation
 	}
 	if loadErr != nil {
 		return UninstallResult{}, loadErr
-	}
-	if err := dependency.CheckWindowsProjectState(state); err != nil {
-		return UninstallResult{}, err
 	}
 	pruned, removed, err := dependency.PruneDependency(state, source)
 	if err != nil {
