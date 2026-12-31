@@ -241,6 +241,8 @@ type CoexistenceNote struct {
 	Detail    string   `json:"detail,omitempty"`
 	Remedy    string   `json:"remedy,omitempty"`
 	Paths     []string `json:"paths,omitempty"`
+	// OwnRule marks an ignore rule inside a block ACR wrote itself.
+	OwnRule bool `json:"-"`
 }
 
 // finalizationState names what the run actually did.
@@ -319,27 +321,203 @@ func FormatMigrated(report MigrationReport) string {
 	return builder.String()
 }
 
-// WithoutOwnIgnore drops the notice that ACR's own lock policy ignores the
-// lock: it reports a decision ACR made, not a surprise.
+// WithoutOwnIgnore drops notices about ACR's own lock policy and Git
+// exclude block: they report decisions ACR made, not surprises.
 func WithoutOwnIgnore(notes []CoexistenceNote) []CoexistenceNote {
 	return slices.DeleteFunc(slices.Clone(notes), func(note CoexistenceNote) bool {
-		return note.Code == "gitignored_state" && strings.HasPrefix(note.IgnoredBy, ".agents/.gitignore:")
+		return note.Code == "git-exclusion" || note.Code == "gitignored_state" && (note.OwnRule || strings.HasPrefix(note.IgnoredBy, ".agents/.gitignore:"))
 	})
+}
+
+// FormatChangeSummary renders a successful coexistence preview, removal
+// preview or finalization as what will change or changed. It reports false
+// for runs that need the full text report, such as reviewed-change
+// acceptance. The inventory stays in the JSON report.
+func FormatChangeSummary(report MigrationReport) (string, bool) {
+	if _, notice := coexistenceNotice(report); notice || len(report.Blockers) != 0 || len(report.AcceptedChanges) != 0 || report.Acceptance != nil {
+		return "", false
+	}
+	var builder strings.Builder
+	builder.WriteString(report.RecoveryMessage())
+	notes := WithoutOwnIgnore(report.Notes)
+	switch {
+	case report.Mode == "coexistence" && report.DryRun && len(report.Mappings) != 0:
+		agents := ""
+		if len(report.Project.Agents) != 0 {
+			agents = " for " + andList(report.Project.Agents)
+		}
+		fmt.Fprintf(&builder, "Would migrate %d of %d Tessl packages%s. Nothing was written.\n", len(report.Mappings), max(len(report.Mappings), len(report.Packages)), agents)
+		if names := report.writtenNames(); len(names) != 0 {
+			builder.WriteString("Would write " + andList(names) + ".\n")
+		}
+		writeRetiredOutput(&builder, report.Plan.Operations)
+		for _, vendored := range report.Vendored {
+			fmt.Fprintf(&builder, "Would copy %s to %s.\n", DiagnosticToken(vendored.Source), DiagnosticToken(vendored.Destination))
+		}
+		if !report.FinalizationReady {
+			builder.WriteString("Tessl cannot be removed yet. The migration prints how to see why.\n")
+		}
+	case report.Mode == "finalize" && report.DryRun && report.FinalizationReady:
+		text, places := removalSummary(report.Removed)
+		fmt.Fprintf(&builder, "Preview only. Would remove %s. Nothing was written or removed.\n%s", text, places)
+		writeKeptAndStale(&builder, report, "Would keep")
+	case report.Mode == "finalized":
+		text, places := removalSummary(report.Removed)
+		fmt.Fprintf(&builder, "Removed %s.\n%s", text, places)
+		writeKeptAndStale(&builder, report, "Kept")
+		// The Tessl side of each duplicate hook is gone.
+		notes = slices.DeleteFunc(notes, func(note CoexistenceNote) bool { return note.Code == "duplicate-effect" })
+	default:
+		return "", false
+	}
+	writeDeclaredMappings(&builder, report.Mappings)
+	builder.WriteString(FormatCoexistenceNotes(notes, report.Wrote))
+	return builder.String(), true
+}
+
+// removalSummary counts removals and says where they are, naming each path
+// up to its first Tessl-named segment. More than four places come back as
+// their own lines.
+func removalSummary(removed []RemovalRecord) (string, string) {
+	unit := "file"
+	var places []string
+	for _, record := range removed {
+		if record.Operation != "delete" {
+			unit = "item"
+		}
+		segments := strings.Split(record.Path, "/")
+		place := record.Path
+		for index, segment := range segments[:len(segments)-1] {
+			if strings.Contains(strings.ToLower(segment), "tessl") {
+				place = strings.Join(segments[:index+1], "/") + "/"
+				break
+			}
+		}
+		if place = diagnostic.Escape(place); !slices.Contains(places, place) {
+			places = append(places, place)
+		}
+	}
+	if len(removed) != 1 {
+		unit += "s"
+	}
+	text := fmt.Sprintf("%d Tessl %s", len(removed), unit)
+	slices.Sort(places)
+	if len(places) > 4 {
+		return text, "  " + strings.Join(places, "\n  ") + "\n"
+	}
+	if len(places) != 0 {
+		text += " from " + andList(places)
+	}
+	return text, ""
+}
+
+// writeKeptAndStale lists Tessl output finalization leaves in place and
+// tracked lines that still name removed Tessl state.
+func writeKeptAndStale(builder *strings.Builder, report MigrationReport, kept string) {
+	if len(report.Retained) != 0 {
+		fmt.Fprintf(builder, "%s in place:\n", kept)
+		writeRetained(builder, report.Retained)
+	}
+	if len(report.StaleReferences) != 0 {
+		builder.WriteString("These tracked lines still name Tessl:\n")
+		for _, item := range report.StaleReferences {
+			fmt.Fprintf(builder, "  %s:%d  %s\n", DiagnosticToken(item.Path), item.Line, DiagnosticToken(item.Text))
+		}
+	}
+}
+
+func operationLabel(operation MigrationOperation) string {
+	switch operation.Effect {
+	case "delete-file":
+		return "delete file"
+	case "drop-ownership":
+		return "drop ownership (keep file unchanged)"
+	case "remove-managed-content":
+		return "remove managed content (keep file)"
+	}
+	return operation.Kind
+}
+
+// writeRetiredOutput names earlier ACR output the plan removes or releases.
+func writeRetiredOutput(builder *strings.Builder, operations []MigrationOperation) {
+	heading := "Earlier ACR output:\n"
+	for _, operation := range operations {
+		if operation.Kind == "remove" {
+			builder.WriteString(heading)
+			heading = ""
+			fmt.Fprintf(builder, "  %s  %s\n", operationLabel(operation), DiagnosticToken(operation.Path))
+		}
+	}
+}
+
+// writeRetained lists each file once, numbering several entries in one file.
+func writeRetained(builder *strings.Builder, retained []RetentionRecord) {
+	retainedByPath := make(map[string][]RetentionRecord)
+	for _, item := range retained {
+		retainedByPath[item.Path] = append(retainedByPath[item.Path], item)
+	}
+	for _, item := range retained {
+		entries := retainedByPath[item.Path]
+		delete(retainedByPath, item.Path)
+		switch len(entries) {
+		case 0:
+			continue
+		case 1:
+			fmt.Fprintf(builder, "  %s  %s\n", DiagnosticToken(item.Path), item.Reason)
+		default:
+			fmt.Fprintf(builder, "  %s\n", DiagnosticToken(item.Path))
+			for index, entry := range entries {
+				fmt.Fprintf(builder, "    [%d] ", index+1)
+				if entry.Kind != "" {
+					fmt.Fprintf(builder, "%s ", entry.Kind)
+				}
+				if entry.ID != "" {
+					fmt.Fprintf(builder, "%s  ", DiagnosticToken(entry.ID))
+				}
+				fmt.Fprintln(builder, entry.Reason)
+			}
+		}
+	}
+}
+
+func writeDeclaredMappings(builder *strings.Builder, mappings []Mapping) {
+	for _, mapping := range mappings {
+		if mapping.Origin == MappingOriginDeclared {
+			origin := "declared in agents.yaml"
+			if mapping.LocalPath != "" {
+				origin += ", path " + DiagnosticToken(mapping.LocalPath)
+			}
+			fmt.Fprintf(builder, "Mapped %s → %s (%s)\n", DiagnosticToken(mapping.From), DiagnosticToken(mapping.Source), origin)
+		}
+	}
+}
+
+func andList(names []string) string {
+	if len(names) < 2 {
+		return strings.Join(names, "")
+	}
+	return strings.Join(names[:len(names)-1], ", ") + " and " + names[len(names)-1]
 }
 
 // WrittenSummary names what a run wrote in one short line.
 func (report MigrationReport) WrittenSummary() string {
-	var project, lock bool
-	others := 0
+	if names := report.writtenNames(); len(names) != 0 {
+		return "Wrote " + andList(names) + "."
+	}
+	return ""
+}
+
+func (report MigrationReport) writtenNames() []string {
+	var project, lock, others bool
 	for _, op := range report.Plan.Operations {
 		switch {
-		case op.Kind == "preserve":
+		case op.Kind == "preserve" || op.Kind == "remove":
 		case op.Path == dependency.ProjectFilename:
 			project = true
 		case op.Path == dependency.LockFilename:
 			lock = true
 		default:
-			others++
+			others = true
 		}
 	}
 	var named []string
@@ -349,16 +527,10 @@ func (report MigrationReport) WrittenSummary() string {
 	if lock {
 		named = append(named, dependency.LockFilename)
 	}
-	if others > 0 {
-		named = append(named, fmt.Sprintf("%d more %s", others, map[bool]string{true: "file", false: "files"}[others == 1]))
+	if others {
+		named = append(named, "generated files")
 	}
-	switch len(named) {
-	case 0:
-		return ""
-	case 1:
-		return "Wrote " + named[0] + "."
-	}
-	return "Wrote " + strings.Join(named[:len(named)-1], ", ") + " and " + named[len(named)-1] + "."
+	return named
 }
 
 // FormatCoexistenceText renders ownership, diffs, and safety notes.
@@ -412,15 +584,7 @@ func FormatCoexistenceText(report MigrationReport) string {
 	default:
 		fmt.Fprintf(&builder, "Coexistence %s. Finalization: %s\n", state, finalization)
 	}
-	for _, mapping := range report.Mappings {
-		if mapping.Origin == MappingOriginDeclared {
-			origin := "declared in agents.yaml"
-			if mapping.LocalPath != "" {
-				origin += ", path " + DiagnosticToken(mapping.LocalPath)
-			}
-			fmt.Fprintf(&builder, "Mapped %s → %s (%s)\n", DiagnosticToken(mapping.From), DiagnosticToken(mapping.Source), origin)
-		}
-	}
+	writeDeclaredMappings(&builder, report.Mappings)
 	if report.DryRun && !removalPreview && len(report.Project.Agents) != 0 {
 		builder.WriteString("\nSelected agents\n")
 		for _, agent := range report.Project.Agents {
@@ -431,16 +595,7 @@ func FormatCoexistenceText(report MigrationReport) string {
 			builder.WriteString("  (none)\n")
 		}
 		for _, operation := range report.Plan.Operations {
-			label := operation.Kind
-			switch operation.Effect {
-			case "delete-file":
-				label = "delete file"
-			case "drop-ownership":
-				label = "drop ownership (keep file unchanged)"
-			case "remove-managed-content":
-				label = "remove managed content (keep file)"
-			}
-			fmt.Fprintf(&builder, "  %s  %s\n", label, DiagnosticToken(operation.Path))
+			fmt.Fprintf(&builder, "  %s  %s\n", operationLabel(operation), DiagnosticToken(operation.Path))
 		}
 	}
 	if len(report.Packages) != 0 {
@@ -479,32 +634,7 @@ func FormatCoexistenceText(report MigrationReport) string {
 		if len(report.Retained) == 0 {
 			builder.WriteString("  (none)\n")
 		}
-		retainedByPath := make(map[string][]RetentionRecord)
-		for _, item := range report.Retained {
-			retainedByPath[item.Path] = append(retainedByPath[item.Path], item)
-		}
-		for _, item := range report.Retained {
-			entries := retainedByPath[item.Path]
-			delete(retainedByPath, item.Path)
-			switch len(entries) {
-			case 0:
-				continue
-			case 1:
-				fmt.Fprintf(&builder, "  %s  %s\n", DiagnosticToken(item.Path), item.Reason)
-			default:
-				fmt.Fprintf(&builder, "  %s\n", DiagnosticToken(item.Path))
-				for index, entry := range entries {
-					fmt.Fprintf(&builder, "    [%d] ", index+1)
-					if entry.Kind != "" {
-						fmt.Fprintf(&builder, "%s ", entry.Kind)
-					}
-					if entry.ID != "" {
-						fmt.Fprintf(&builder, "%s  ", DiagnosticToken(entry.ID))
-					}
-					fmt.Fprintln(&builder, entry.Reason)
-				}
-			}
-		}
+		writeRetained(&builder, report.Retained)
 	}
 	if finalizeMode && !scanFailed && (!removalPreview || len(report.StaleReferences) != 0) {
 		builder.WriteString("\nStale tracked references\n")

@@ -251,6 +251,24 @@ func ParseCheckIgnore(output []byte) (source, line string, ignores, ok bool) {
 	return fields[0], fields[1], !strings.HasPrefix(fields[2], "!"), true
 }
 
+// InACRExcludeBlock reports whether the 1-based line of an exclude file sits
+// inside one of the blocks ACR writes there.
+func InACRExcludeBlock(content []byte, line int) bool {
+	inside := false
+	for index, text := range strings.Split(string(content), "\n") {
+		text = strings.TrimSuffix(text, "\r")
+		switch {
+		case strings.HasPrefix(text, "# BEGIN ACR "):
+			inside = true
+		case strings.HasPrefix(text, "# END ACR "):
+			inside = false
+		case index+1 == line:
+			return inside
+		}
+	}
+	return false
+}
+
 // RunInspectionGit runs a read-only Git query with the inspection timeout and pipe cleanup.
 func RunInspectionGit(ctx context.Context, root, action string, args ...string) ([]byte, error) {
 	return RunInspectionGitWithStdin(ctx, root, action, nil, args...)

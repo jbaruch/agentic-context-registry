@@ -133,3 +133,19 @@ func TestCoexistenceReportBoundsTextAndPreservesJSON(t *testing.T) {
 		t.Fatal("report evidence changed during text rendering or JSON round-trip")
 	}
 }
+
+func TestFinalizePreviewNamesEveryPlace(t *testing.T) {
+	report := MigrationReport{Mode: "finalize", DryRun: true, FinalizationReady: true, Removed: []RemovalRecord{
+		{Path: ".tessl/RULES.md", Operation: "delete"},
+		{Path: "tessl.json", Operation: "delete"},
+		{Path: ".claude/skills/tessl__a/SKILL.md", Operation: "delete"},
+		{Path: ".claude/skills/tessl__b/SKILL.md", Operation: "delete"},
+		{Path: "AGENTS.md", Operation: "edit"},
+	}}
+	got, ok := FormatChangeSummary(report)
+	want := "Preview only. Would remove 5 Tessl items. Nothing was written or removed.\n" +
+		"  .claude/skills/tessl__a/\n  .claude/skills/tessl__b/\n  .tessl/\n  AGENTS.md\n  tessl.json\n"
+	if !ok || got != want {
+		t.Fatalf("summary = %q, %v; want %q", got, ok, want)
+	}
+}

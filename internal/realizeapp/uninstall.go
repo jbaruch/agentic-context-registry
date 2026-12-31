@@ -36,9 +36,9 @@ type UninstallResult struct {
 	// unselected names the ledger's agents when agents.yaml selects none, so
 	// a --lock-only follow-up can name what plain realize would not select.
 	unselected []string
-	// outputs counts the files still holding this package's output after
+	// outputs reports files still holding this package's output after
 	// --lock-only; hooks reports whether any of them registers a hook.
-	outputs int
+	outputs bool
 	hooks   bool
 	// followUp lists the repairs the surviving declarations need after --lock-only.
 	followUp string
@@ -238,11 +238,22 @@ func uninstallLockError(ctx context.Context, root string, project dependency.Pro
 }
 
 // outputsOnDisk reports whether the project holds files under the package's
-// reserved native names, or a managed instruction block for it.
+// reserved native names, or a managed instruction block for it. A compact
+// name carries only a digest, so any compact name of the source's scheme
+// counts: without a ledger ACR cannot tell whose it is.
 func outputsOnDisk(root *os.Root, source string) bool {
 	prefix, err := adapter.NativeArtifactFilename(source, "", "")
 	if err != nil {
 		return false
+	}
+	compact := ""
+	const digestLength = 64
+	if long, err := adapter.NativeArtifactFilename(source, strings.Repeat("x", realize.MaxNativeComponentBytes), ""); err == nil && len(long) <= realize.MaxNativeComponentBytes {
+		compact = long[:len(long)-digestLength]
+	}
+	compacted := func(name string) bool {
+		digest, ok := strings.CutPrefix(name, compact)
+		return compact != "" && ok && len(digest) >= digestLength && strings.Trim(digest[:digestLength], "0123456789abcdef") == ""
 	}
 	for _, host := range []string{"AGENTS.md", "CLAUDE.md"} {
 		if content, err := root.ReadFile(host); err == nil && strings.Contains(string(content), " source="+source+" ") {
@@ -256,7 +267,7 @@ func outputsOnDisk(root *os.Root, source string) bool {
 			return nil
 		case entry.IsDir() && (entry.Name() == ".git" || entry.Name() == "node_modules"):
 			return fs.SkipDir
-		case strings.HasPrefix(entry.Name(), prefix):
+		case strings.HasPrefix(entry.Name(), prefix) || compacted(entry.Name()):
 			return found
 		}
 		return nil
@@ -354,7 +365,7 @@ func (service *Service) uninstallState(ctx context.Context, root *os.Root, proje
 			for _, entry := range target.Entries {
 				if removedEntry(entry, source, false) {
 					result.hooks = result.hooks || entry.ArtifactKind == realize.ArtifactStructuredEntry
-					result.outputs++
+					result.outputs = true
 					break
 				}
 			}

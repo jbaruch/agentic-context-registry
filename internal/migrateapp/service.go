@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/pelletier/go-toml/v2"
@@ -1477,15 +1478,30 @@ func addGitignoreNotesWith(projectDirectory string, report *migrate.MigrationRep
 		// Verbose Git output also includes matches that re-include a path.
 		source, line, ignores, ok := realize.ParseCheckIgnore(stdout)
 		ignoredBy := strings.TrimSpace(string(stdout))
+		own := false
 		if ok {
 			if !ignores {
 				continue
 			}
 			ignoredBy = filepath.ToSlash(source) + ":" + line
+			own = ownExcludeRule(projectDirectory, source, line)
 		}
-		report.Notes = append(report.Notes, migrate.CoexistenceNote{Code: "gitignored_state", Path: target, IgnoredBy: ignoredBy})
+		report.Notes = append(report.Notes, migrate.CoexistenceNote{Code: "gitignored_state", Path: target, IgnoredBy: ignoredBy, OwnRule: own})
 	}
 	return nil
+}
+
+// ownExcludeRule reports whether an info/exclude rule is in a block ACR wrote.
+func ownExcludeRule(projectDirectory, source, line string) bool {
+	number, err := strconv.Atoi(line)
+	if err != nil || filepath.Base(source) != "exclude" || filepath.Base(filepath.Dir(source)) != "info" {
+		return false
+	}
+	if !filepath.IsAbs(source) {
+		source = filepath.Join(projectDirectory, source)
+	}
+	content, err := os.ReadFile(source)
+	return err == nil && realize.InACRExcludeBlock(content, number)
 }
 
 // hasUnacceptedLossy reports a lossy artifact whose reviewed change no
