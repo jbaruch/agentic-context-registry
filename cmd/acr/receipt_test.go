@@ -63,6 +63,12 @@ func TestReceiptsNamePackageVersionAndDestination(t *testing.T) {
 		t.Errorf("install lists a file instead of a count:\n%s", installed)
 	}
 
+	project.run(0, "uninstall", v1.source, "--non-interactive")
+	project.run(0, "install", v1.source, "--lock-only", "--non-interactive")
+	if realized := project.run(0, "install", v1.source, "--non-interactive").output(); !strings.Contains(realized, "\nInstalled github:example/alpha") && !strings.HasPrefix(realized, "Installed github:example/alpha") {
+		t.Errorf("first files after a lock-only install:\n%s", realized)
+	}
+
 	repeated := project.run(0, "install", v1.source, "--non-interactive").output()
 	if !strings.Contains(repeated, "Already installed github:example/alpha v1.0.0 (tracks latest).") || strings.Contains(repeated, ".claude/ (") {
 		t.Errorf("repeated install receipt:\n%s", repeated)
@@ -97,6 +103,14 @@ func TestReceiptNamesOnlyTheInstalledPackage(t *testing.T) {
 	}
 	if got := destinationLine(t, installed); got != first {
 		t.Errorf("second package destinations = %q, want the same shape as %q", got, first)
+	}
+
+	// Files written for alpha do not make beta newly installed.
+	project.run(0, "uninstall", alpha.source, "--non-interactive")
+	project.run(0, "install", alpha.source, "--lock-only", "--non-interactive")
+	repeated := project.run(0, "install", beta.source, "--non-interactive").output()
+	if !strings.Contains(repeated, "Already installed github:example/beta v1.0.0") || destinationLine(t, repeated) != first {
+		t.Errorf("repeat that wrote alpha's files:\n%s", repeated)
 	}
 }
 
