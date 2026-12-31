@@ -314,7 +314,21 @@ type ruleHost struct {
 	importLine string
 }
 
-var claudeImportOwner = OwnerRef{Source: ProjectBlockSource, ArtifactID: "shared-rule-import", SourcePath: "agents.yaml", Kind: ArtifactRule}
+func onlyClaudeImport(project Snapshot, provider IncludeGraphProvider, name string) (bool, error) {
+	if !strings.EqualFold(name, "CLAUDE.md") {
+		return false, nil
+	}
+	file, err := project.ReadFile(name)
+	if err != nil {
+		return false, err
+	}
+	return provider.SupplementalRuleRoot(name, file.Content)
+}
+
+// ClaudeImportArtifact identifies the block that imports AGENTS.md in CLAUDE.md.
+const ClaudeImportArtifact = "shared-rule-import"
+
+var claudeImportOwner = OwnerRef{Source: ProjectBlockSource, ArtifactID: ClaudeImportArtifact, SourcePath: "agents.yaml", Kind: ArtifactRule}
 
 // ProjectDirectory returns the checkout represented by the snapshot.
 func ProjectDirectory(project Snapshot) string {
@@ -374,8 +388,16 @@ func releasedRuleHosts(project Snapshot, planned map[string]bool, provider Inclu
 	}
 	if planned["grok"] && !planned["claude-code"] && !planned["codex"] {
 		root := "AGENTS.md"
-		if len(grokFiles) != 0 {
-			root = grokFiles[0]
+		for _, name := range grokFiles {
+			// A file holding only ACR's import goes with Claude Code.
+			retires, err := onlyClaudeImport(project, provider, name)
+			if err != nil {
+				return nil, roots, nil, err
+			}
+			if !retires {
+				root = name
+				break
+			}
 		}
 		roots = append(roots, instructionRoot{adapterID: "grok", path: root})
 	}

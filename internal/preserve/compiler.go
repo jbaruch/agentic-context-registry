@@ -68,8 +68,9 @@ func (*Compiler) PackageRuleBlockIDs(filename string, content []byte, agent stri
 	return ids, nil
 }
 
-// SupplementalRuleRoot reports whether the file consists entirely of package
-// rules added for agents that did not write Markdown hosts in v0.26.0.
+// SupplementalRuleRoot reports whether the file consists entirely of ACR's
+// Claude Code import and package rules added for agents that did not write
+// Markdown hosts in v0.26.0.
 func (*Compiler) SupplementalRuleRoot(name string, content []byte) (bool, error) {
 	blocks, err := parseMarkdownBlocks(name, content)
 	if err != nil || len(blocks) == 0 {
@@ -77,8 +78,8 @@ func (*Compiler) SupplementalRuleRoot(name string, content []byte) (bool, error)
 	}
 	end := 0
 	for _, block := range blocks {
-		if block.start != end || !adapter.IsPackageRulesID(block.artifactID) ||
-			(block.adapterID != "antigravity" && block.adapterID != "cursor") {
+		packageRules := adapter.IsPackageRulesID(block.artifactID) && (block.adapterID == "antigravity" || block.adapterID == "cursor")
+		if block.start != end || !packageRules && block.artifactID != adapter.ClaudeImportArtifact {
 			return false, nil
 		}
 		end = block.end
