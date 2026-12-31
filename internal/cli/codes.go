@@ -190,6 +190,7 @@ var NoticeCodes = []string{
 	"freshness_updated",
 	"gitignored_state",
 	"installed_agent_not_selected",
+	"package_cleanup_failed",
 	"retired_skill_copy_removed",
 	"skill_layout",
 	"skill_path_unknown",
