@@ -207,6 +207,7 @@ The refusal code `git_access_failed` can also accompany a successful `acr init`.
 | `instruction_migration_skipped` | Init completed with the requested selection. The notice identifies the instruction layout that needs [manual migration](preservation.md#migrate-project-instructions-to-a-tracked-source). |
 | `shared_skills_disabled` | ACR switches to native skill folders because sharing would load a skill twice. A dry run previews the change. |
 | `shared_skills_enabled` | ACR enables the shared skill folder for Antigravity. A dry run previews the change. |
+| `package_cleanup_failed` | ACR could not remove temporary package files. The command itself succeeded. Free disk space or fix the temporary folder’s permissions, then delete the leftovers. |
 | `skill_layout` | An agent’s skill settings could not be read. The notice names the tree ACR used so package skills stay available, which may show extra copies. See [Skill layout](adapters.md#skill-layout). |
 | `skill_path_unknown` | The user skill directory could not be determined for the named agent. ACR skipped that agent. |
 | `skill_stage_scan_failed` | ACR could not list staging directories at the reported path. Check access to that directory and inspect it for personal files before deleting any staging directory. |
