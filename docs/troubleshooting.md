@@ -209,7 +209,7 @@ The refusal code `git_access_failed` can also accompany a successful `acr init`.
 | `shared_skills_enabled` | ACR enables the shared skill folder for Antigravity. A dry run previews the change. |
 | `package_cleanup_failed` | ACR could not remove temporary package files. The command itself succeeded. Free disk space or fix the temporary folder’s permissions, then delete the leftovers. |
 | `skill_layout` | An agent’s skill settings could not be read. The notice names the tree ACR used so package skills stay available, which may show extra copies. In a project that tracks realized files, it names the setting that hides package skills from an agent on this machine. See [Skill layout](adapters.md#skill-layout). |
-| `retired_skill_copy_removed` | In a project that commits its generated files, ACR deleted skill copies no agent needs. Commit the deletions. |
+| `retired_skill_copy_removed` | In a project that commits its generated files, ACR deleted files it wrote earlier and no agent needs now. Commit the deletions. |
 | `tracked_shared_skill_retained` | ACR no longer uses this shared skill file, but Git tracks it. Run the command in the notice, then `acr realize`. |
 | `schema_upgrade_pending` | A preview found that `agents.yaml` needs a newer format. The real command upgrades it. |
 | `schema_upgraded` | ACR upgraded `agents.yaml` to the format this project needs. Commit the change. |
