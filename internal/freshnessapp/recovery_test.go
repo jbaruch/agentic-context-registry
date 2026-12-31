@@ -169,3 +169,12 @@ func TestOfflineHeldProjectRecovery(t *testing.T) {
 		})
 	}
 }
+
+// A refusal's recovery command stays on its own line at session start.
+func TestConflictNoticeKeepsCommandOnItsOwnLine(t *testing.T) {
+	refusal := cli.Error{Code: "realization_conflict", ExitCode: cli.ExitConflict}.WithMessage("Nothing was written. Restore the lock, then run\n%s", "acr realize")
+	notice := (&RunError{Code: CodeConflict, Err: refusal}).notice("/project", "install")
+	if !strings.HasSuffix(notice.TextMessage, "\nacr realize") {
+		t.Fatalf("notice text = %q", notice.TextMessage)
+	}
+}
