@@ -34,7 +34,11 @@ func TestCollectRemovedWorktreeExclusions(t *testing.T) {
 				t.Fatalf("realization did not stop at exclusion write: %v", err)
 			}
 
-			parent := t.TempDir()
+			// Recovery advice names the directory Git reports, with symlinks resolved.
+			parent, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
 			repo := filepath.Join(parent, "main")
 			worktree, live := filepath.Join(parent, "removed"), filepath.Join(parent, "live")
 			initGit(t, repo)
