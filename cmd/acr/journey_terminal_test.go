@@ -207,8 +207,8 @@ func TestInstalledAgentAdviceStaysOfflineAfterVerify(t *testing.T) {
 	}
 	github.ResetRequests()
 	out := project.run(0, "verify")
-	if !strings.Contains(out.stderr, "Also installed here: antigravity") {
-		t.Fatalf("verify did not name the installed agent:\n%s", out.stderr)
+	if !strings.Contains(out.stderr, "Also installed here: antigravity. To see which can be added, run acr check") || strings.Contains(out.stderr, "acr init") {
+		t.Fatalf("verify must name the agent without an unchecked command:\n%s", out.stderr)
 	}
 	if requests := github.Requests(); len(requests) != 0 {
 		t.Fatalf("verify reached the network: %v", requests)

@@ -424,9 +424,17 @@ func (application *Application) unselectedNotices(ctx context.Context, projectDi
 	if interactive {
 		return []cli.Notice{{Code: "installed_agent_not_selected", Message: line + " To choose agents, run " + cli.ProjectCommand(root, "acr", "init") + "."}}
 	}
+	if !readsPackages {
+		// Only the packages can say whether an agent fits, so offer no command that may fail.
+		args := []string{"acr", "check"}
+		if output == cli.OutputJSON {
+			args = append(args, "--json")
+		}
+		return []cli.Notice{{Code: "installed_agent_not_selected", Message: line + " To see which can be added, run " + cli.ProjectCommand(root, args...) + "."}}
+	}
 	// --agent replaces the selection, so keep every stored agent in the suggestion.
 	layout := projectLayout(ctx, projectDirectory, stored, contents, pkg)
-	if application.check != nil && pkg == nil && readsPackages {
+	if application.check != nil && pkg == nil {
 		// Name no agent realize would refuse, so a refused agent is not offered again.
 		layout.ProjectConflicts = application.withRealizeRefusals(ctx, projectDirectory, stored.Agents, layout.ProjectConflicts)
 	}
