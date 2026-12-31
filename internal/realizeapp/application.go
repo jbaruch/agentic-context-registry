@@ -293,12 +293,7 @@ func (application *Application) resolveThenRealize(ctx context.Context, invocati
 		message = "Rolled back the interrupted transaction.\n" + message
 	}
 	setup := invocation.ChooseInstallSetup != nil || invocation.AddingInstallAgents || realized.first
-	notices := realized.Notices
-	if setup && !configureUpdate && !cli.IsInit(ctx) {
-		// Only the update path passed the invocation to the engine for advice.
-		notices = freshnessAdvice(ctx, invocation, notices, realized.Agents, realized.copilotRoot)
-	}
-	result.Notices = mergeNotices(result.Notices, realizationNotices(invocation, notices, mode == realize.ModeApply && !change.Changed && !realized.Plan.HasChanges(), setup))
+	result.Notices = mergeNotices(result.Notices, realizationNotices(invocation, realized.Notices, mode == realize.ModeApply && !change.Changed && !realized.Plan.HasChanges(), setup))
 	realized.Notices = nil
 	result.PackageContents = realized.PackageContents
 	if invocation.Command != cli.CommandResume {

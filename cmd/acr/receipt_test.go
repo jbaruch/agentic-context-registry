@@ -214,7 +214,7 @@ func TestGrokUpdateCheckNoticeOnlyAtSetup(t *testing.T) {
 	if out, err := exec.Command("git", "-C", project.root, "init", "-q").CombinedOutput(); err != nil {
 		t.Fatalf("git init: %s: %v", out, err)
 	}
-	line := "adapter_hook_skipped: Grok cannot show freshness results at session start. To check, run:\n" + cli.ProjectCommand(project.root, "acr", "outdated") + "\n"
+	line := "adapter_hook_skipped: Grok may not show package updates at session start. To check, run:\n" + cli.ProjectCommand(project.root, "acr", "outdated") + "\n"
 	for _, args := range [][]string{{"init", "--agent", "codex", "--agent", "grok", "--freshness", "outdated", "--non-interactive"}, {"install", alpha.source, "--non-interactive"}, {"check"}} {
 		if out := project.run(0, args...).stderr; strings.Count(out, line) != 1 || strings.Count(out, "adapter_hook_skipped") != 1 {
 			t.Errorf("acr %v should say once how to check:\n%s", args, out)
@@ -234,6 +234,34 @@ func TestGrokUpdateCheckNoticeOnlyAtSetup(t *testing.T) {
 	}
 }
 
+// The update-check advice follows the engine's one gate on install too: none
+// with freshness off or on --dry-run, once on the first real install.
+func TestInstallSaysHowToCheckUpdatesOnce(t *testing.T) {
+	github := newJourneyGitHub(t)
+	alpha := newJourneyPackage(t, "example/alpha", "1.0.0")
+	github.SeedRelease(alpha.fullName, alpha.tag, alpha.commit, alpha.archive)
+	for _, tc := range []struct {
+		name      string
+		freshness string
+		args      []string
+		want      int
+	}{
+		{"freshness none", "none", nil, 0},
+		{"dry run", "outdated", []string{"--dry-run"}, 0},
+		{"first install", "outdated", nil, 1},
+	} {
+		project := newJourneyProject(t, github)
+		if out, err := exec.Command("git", "-C", project.root, "init", "-q").CombinedOutput(); err != nil {
+			t.Fatalf("git init: %s: %v", out, err)
+		}
+		project.run(0, "init", "--agent", "claude-code", "--agent", "copilot", "--freshness", tc.freshness, "--non-interactive")
+		out := project.run(0, append([]string{"install", alpha.source, "--non-interactive"}, tc.args...)...).stderr
+		if got := strings.Count(out, "may not show package updates"); got != tc.want {
+			t.Errorf("%s: advice printed %d times, want %d:\n%s", tc.name, got, tc.want, out)
+		}
+	}
+}
+
 // Setup without packages still looks for the Git checkout, so Copilot gets
 // the acr outdated advice only outside one.
 func TestBareSetupFindsGitCheckout(t *testing.T) {
@@ -246,7 +274,7 @@ func TestBareSetupFindsGitCheckout(t *testing.T) {
 		}
 		project.run(0, "init", "--agent", "cursor", "--agent", "copilot", "--freshness", "outdated", "--non-interactive")
 		out := project.run(0, "realize").stderr
-		if strings.Contains(out, "Copilot cannot show freshness results") == checkout {
+		if strings.Contains(out, "Copilot may not show package updates") == checkout {
 			t.Errorf("Git checkout %v:\n%s", checkout, out)
 		}
 	}

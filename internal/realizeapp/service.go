@@ -131,8 +131,6 @@ type Result struct {
 	dependencyRecovery string
 	// first reports a realization of a project the lock records no output for.
 	first bool
-	// copilotRoot reports that Copilot loads hooks from the project root.
-	copilotRoot bool
 }
 
 // InitFreshnessNotices previews the same startup hook coverage that check reports.
@@ -787,9 +785,13 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		// Check and the first realization say once how to see updates the
 		// selected agents cannot show at session start. Init says it before
 		// saving the selection; install says it after its dependency step.
-		first := mode == realize.ModeApply && len(committed.Targets) == 0
-		if invocation != nil && policy != freshness.PolicyNone && !cli.IsInit(ctx) && (command == cli.CommandCheck || first) {
-			notices = freshnessAdvice(ctx, *invocation, notices, agentIDs, copilotHookLayout)
+		advised := invocation
+		if install, ok := ctx.Value(installCompilerKey{}).(cli.Invocation); advised == nil && ok && install.Command == cli.CommandInstall {
+			advised = &install
+		}
+		setup := mode == realize.ModeApply && (len(committed.Targets) == 0 || advised != nil && (advised.ChooseInstallSetup != nil || advised.AddingInstallAgents))
+		if advised != nil && policy != freshness.PolicyNone && !cli.IsInit(ctx) && (command == cli.CommandCheck || setup) {
+			notices = freshnessAdvice(ctx, *advised, notices, agentIDs, copilotHookLayout)
 		}
 	}
 	if bindingErr := realize.VerifyProjectRoot(root); bindingErr != nil {
@@ -1227,7 +1229,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 	if sharingNotice.Code != "" && runErr == nil {
 		notices = append(notices, adapter.Notice{Code: sharingNotice.Code, Message: sharingNotice.Message})
 	}
-	return Result{Agents: agentIDs, SkillLayout: skillLayout, EvidenceChanges: evidenceChanges, Plan: plan, Notices: notices, PackageContents: &contents, setupFiles: setupFiles, first: len(committed.Targets) == 0, copilotRoot: copilotHookLayout}, runErr
+	return Result{Agents: agentIDs, SkillLayout: skillLayout, EvidenceChanges: evidenceChanges, Plan: plan, Notices: notices, PackageContents: &contents, setupFiles: setupFiles, first: len(committed.Targets) == 0}, runErr
 }
 
 func configureNativeHooks(ctx context.Context, root *os.Root, adapters []adapter.Adapter, agentIDs []string, packages []adapter.Package) (grokHookLayout, copilotHookLayout bool, err error) {
