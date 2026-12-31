@@ -571,7 +571,7 @@ func realizationError(ctx context.Context, err error, invocation cli.Invocation)
 		return blockedFailure(files, "", cli.ProjectCommand(cli.RecoveryProject(ctx, invocation.ProjectDirectory), "acr", "install"))
 	}
 	var usage *cli.Error
-	if errors.As(err, &usage) && (usage.Code == "usage" || usage.Code == "setup_cancelled" || usage.Code == "not_implemented" || usage.Code == adapter.CodeUnsupportedAdapterCapability || usage.Code == "realization_conflict" || usage.Code == "realization_failed") {
+	if errors.As(err, &usage) && (usage.Code == "usage" || usage.Code == "setup_cancelled" || usage.Code == "not_implemented" || usage.Code == adapter.CodeUnsupportedAdapterCapability || usage.Code == "realization_conflict" || usage.Code == "realization_failed" || usage.Code == cli.CodeProjectStateConflict) {
 		return usage
 	}
 	if usage != nil && usage.Actionable && dependency.LocalCLIError(usage.Cause) != nil {
