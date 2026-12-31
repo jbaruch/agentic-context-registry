@@ -110,7 +110,7 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 }
 
 func applyError(commandErr, policyErr error) error {
-	if policyErr == nil {
+	if policyErr == nil || errors.Is(commandErr, dependency.ErrMissingProjectWithLock) && errors.Is(policyErr, dependency.ErrMissingProjectWithLock) {
 		return commandErr
 	}
 	const fix = "resolve that and run 'acr init' to apply it"
