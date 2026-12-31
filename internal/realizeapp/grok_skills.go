@@ -15,6 +15,10 @@ import (
 	"go.yaml.in/yaml/v4"
 )
 
+// ErrGrokSkillCollision marks a refusal of a selection with Grok: two skills
+// Grok would load under one name.
+var ErrGrokSkillCollision = errors.New("Grok skill name collision")
+
 // Grok names a skill by its descriptor, so two declared skills with one name
 // collide even in distinct native directories.
 func planGrokSkills(packages []adapter.Package, layout adapter.SkillLayout) error {
@@ -39,7 +43,7 @@ func planGrokSkills(packages []adapter.Package, layout adapter.SkillLayout) erro
 	for _, name := range slices.Sorted(maps.Keys(groups)) {
 		if group := groups[name]; len(group) > 1 {
 			slices.Sort(group)
-			return cli.Error{Code: "realization_failed", ExitCode: cli.ExitOperational, Actionable: true}.WithMessage("Grok loads both %s and %s as %q from %s. Select packages with distinct skill names or rename one of the declared skills.", group[0], group[1], name, layout.Tree("grok"))
+			return cli.Error{Code: "realization_failed", ExitCode: cli.ExitOperational, Cause: ErrGrokSkillCollision, Actionable: true}.WithMessage("Grok loads both %s and %s as %q from %s. Select packages with distinct skill names or rename one of the declared skills.", group[0], group[1], name, layout.Tree("grok"))
 		}
 	}
 	// Grok discovers nested SKILL.md files as independent skills too.
@@ -58,7 +62,7 @@ func planGrokSkills(packages []adapter.Package, layout adapter.SkillLayout) erro
 			return err
 		}
 		if prior := names[name]; prior != "" && prior != file.Target {
-			return cli.Error{Code: "realization_failed", ExitCode: cli.ExitOperational, Actionable: true}.WithMessage("Grok discovers both %s and %s as %q. Give the descriptors distinct names or rename the nested SKILL.md template.", prior, file.Target, name)
+			return cli.Error{Code: "realization_failed", ExitCode: cli.ExitOperational, Cause: ErrGrokSkillCollision, Actionable: true}.WithMessage("Grok discovers both %s and %s as %q. Give the descriptors distinct names or rename the nested SKILL.md template.", prior, file.Target, name)
 		}
 		names[name] = file.Target
 	}

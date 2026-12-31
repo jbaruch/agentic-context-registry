@@ -244,6 +244,9 @@ func (application *Application) expandAllAgents(ctx context.Context, invocation 
 // projectLayout is the layout setup judges a selection against: the verified
 // package contents and the project’s instruction files.
 func projectLayout(ctx context.Context, projectDirectory string, stored setup.Selection, contents *cli.PackageContents, pkg *dependency.SetupPackage) setup.Layout {
+	if stored.Track {
+		ctx = adapter.WithDefaultSkillSettings(ctx)
+	}
 	return setup.Layout{Contents: contents, ProjectConflicts: func(agents []string) []adapter.SelectionConflict {
 		if contents != nil && contents.Skills {
 			layout, _ := realizeapp.ProjectSkillLayout(ctx, agents, stored.SharedSkills, true)
@@ -320,6 +323,17 @@ func explain(conflict adapter.SelectionConflict) explanation {
 	}
 }
 
+// withReasons lists agents, each withheld one with the short reason it is not added.
+func withReasons(agents []string, withheld []setup.Withheld) string {
+	named := slices.Clone(agents)
+	for i, agent := range agents {
+		if held := slices.IndexFunc(withheld, func(entry setup.Withheld) bool { return entry.Agent == agent }); held >= 0 {
+			named[i] += " (" + explain(withheld[held].Conflict).label + ")"
+		}
+	}
+	return strings.Join(named, ", ")
+}
+
 // withheldNotice names the command that selects a withheld agent: the agent
 // with every selected agent realization accepts beside it, in the layout the
 // notice asks for. --agent replaces the selection, so the notice says which
@@ -366,7 +380,7 @@ func refusedSelection(conflicts []adapter.SelectionConflict, given string) strin
 // A check that cannot run withholds nothing: the advisory must not fail a command.
 // ctx can share the locked packages between checks.
 func (application *Application) withRealizeRefusals(ctx context.Context, projectDirectory string, stored []string, base func([]string) []adapter.SelectionConflict) func([]string) []adapter.SelectionConflict {
-	ctx = realizeapp.WithSelectionChoice(ctx, nil)
+	ctx = realizeapp.WithRefusalOnly(ctx)
 	return func(agents []string) []adapter.SelectionConflict {
 		conflicts := base(agents)
 		if len(conflicts) != 0 || slices.Equal(setup.Union(agents), setup.Union(stored)) {
@@ -382,11 +396,20 @@ func (application *Application) withRealizeRefusals(ctx context.Context, project
 			return nil
 		}
 		state.Project.Agents = agents
+		err = application.check(ctx, root, &state, nil, nil)
 		var refused *adapter.UnsupportedError
-		if !errors.As(application.check(ctx, root, &state, nil, nil), &refused) || len(refused.Combinations) == 0 {
-			return nil
+		if errors.As(err, &refused) && len(refused.Combinations) != 0 {
+			return []adapter.SelectionConflict{refusalConflict(refused)}
 		}
-		return []adapter.SelectionConflict{refusalConflict(refused)}
+		// Other refusals, such as two package skills Grok loads under one
+		// name, hold back the agents this selection adds. A failure does not.
+		var failed *cli.Error
+		if errors.As(err, &failed) && (failed.Code == "realization_conflict" || errors.Is(err, realizeapp.ErrGrokSkillCollision)) {
+			line, _, _ := strings.Cut(failed.Message, "\n")
+			added := slices.DeleteFunc(slices.Clone(agents), func(agent string) bool { return slices.Contains(stored, agent) })
+			return []adapter.SelectionConflict{{Agents: added, Detail: strings.TrimSuffix(line, ".")}}
+		}
+		return nil
 	}
 }
 
@@ -486,18 +509,13 @@ func (application *Application) unselectedNotices(ctx context.Context, projectDi
 	if output != cli.OutputJSON {
 		switch {
 		case len(missing) == 0 && len(conflicts) == 0 && len(withheld) != 0:
-			// One line: each agent with the short reason it is not added.
-			named := make([]string, len(omitted))
-			for i, agent := range omitted {
-				named[i] = agent
-				if held := slices.IndexFunc(withheld, func(entry setup.Withheld) bool { return entry.Agent == agent }); held >= 0 {
-					named[i] += " (" + explain(withheld[held].Conflict).label + ")"
-				}
-			}
-			line = "Also installed here: " + strings.Join(named, ", ") + "."
+			line = "Also installed here: " + withReasons(omitted, withheld) + "."
 		case len(missing) == 0 || len(conflicts) != 0:
 			line += " None can be added. For the reasons, run " + cli.ProjectCommand(root, "acr", "check", "--json") + "."
 		default:
+			if len(withheld) != 0 {
+				line = "Also installed here: " + withReasons(omitted, withheld) + "."
+			}
 			line += " To add " + strings.Join(missing, ", ") + ", run:\n" + addCommand + " && " + realizeCommand
 		}
 		return []cli.Notice{{Code: "installed_agent_not_selected", Message: line}}

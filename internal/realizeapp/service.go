@@ -458,8 +458,9 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 	projectDirectory := root.Name()
 	realizeCommand := cli.ProjectCommand(cli.RecoveryProject(ctx, projectDirectory), "acr", "realize")
 	tracked := state.Project.TrackRealized
+	localSettings := ctx
 	if tracked {
-		ctx = realize.WithoutGitExclusion(ctx)
+		ctx = adapter.WithDefaultSkillSettings(realize.WithoutGitExclusion(ctx))
 	}
 	agentIDs := append([]string(nil), selected...)
 	if len(agentIDs) == 0 {
@@ -641,7 +642,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		command = invocation.Command
 	}
 	autoAntigravity := invocation != nil && (command == cli.CommandRealize || command == cli.CommandUpdate || command == cli.CommandCheck) && slices.Contains(agentIDs, "antigravity")
-	conflictingSharing := contents.Skills && state.Project.SharedSkills && len(skillLayout.DuplicateSkills()) > 0
+	conflictingSharing := contents.Skills && state.Project.SharedSkills && len(visible.SkillLayout(adapter.WithDefaultSkillSettings(ctx)).DuplicateSkills()) > 0
 	if conflictingSharing && command == cli.CommandFreshness {
 		persisted, _, err := dependency.LoadRootStateForEdit(root)
 		if err != nil {
@@ -962,13 +963,22 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 			}
 		}
 	}
+	// A tracked realization deletes the unedited skill copies it recorded and
+	// no longer writes, and leaves staging to the user.
+	retired := map[string]bool{}
+	if tracked && !state.Project.SharedSkills && ownsShared {
+		retireCopies(scoped, retired, realize.SharedSurfaceRoot+"/")
+	}
 	if slices.ContainsFunc(packages, func(pkg adapter.Package) bool { return len(pkg.Manifest.Artifacts.Skills) != 0 }) {
 		skills, err := realizedSkillTrees(root, intents, carried)
 		if err != nil {
 			return Result{}, err
 		}
-		if err := refuseStaleSkills(ctx, root, selected, scoped, state.Project.SharedSkills, skillLayout, skills); err != nil {
+		if err := refuseStaleSkills(ctx, root, selected, scoped, state.Project.SharedSkills, tracked, skillLayout, skills, retired); err != nil {
 			return Result{}, err
+		}
+		if tracked {
+			notices = append(notices, skillLayout.LocalNotices(localSettings)...)
 		}
 		for _, name := range slices.Sorted(maps.Keys(skills)) {
 			if strings.Contains(name, "/") {
@@ -988,6 +998,9 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 				}
 			}
 		}
+	}
+	if len(retired) != 0 {
+		ctx = realize.WithRetiredCopies(ctx, retired)
 	}
 	if incompatible == nil && selectedAntigravity && skillLayout.Tree("antigravity") == realize.SharedSurfaceRoot && !(state.Project.SharedSkills && ownsShared) &&
 		slices.ContainsFunc(packages, func(pkg adapter.Package) bool { return len(pkg.Manifest.Artifacts.Skills) != 0 }) {
@@ -1021,7 +1034,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 	var candidates []realize.Target
 	var paths []string
 	for _, target := range scoped.Targets {
-		if byPath[target.Path] || target.Ownership != realize.OwnershipGenerated ||
+		if byPath[target.Path] || retired[target.Path] || target.Ownership != realize.OwnershipGenerated ||
 			len(target.Entries) != 1 || target.Entries[0].ArtifactKind != realize.ArtifactFile {
 			continue
 		}
@@ -1193,10 +1206,13 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 	}
 	// Auxiliary evidence is journaled with product state, but does not represent
 	// realization drift, a native change, or a reason to restart an agent.
-	var setupFiles []string
+	var setupFiles, removedCopies []string
 	var evidenceChanges []realize.Operation
 	operations := plan.Operations[:0]
 	for _, operation := range plan.Operations {
+		if mode == realize.ModeApply && runErr == nil && retired[operation.Path] && operation.DeletesFile() {
+			removedCopies = append(removedCopies, operation.Path)
+		}
 		if runErr == nil && !state.Project.SharedSkills && strings.HasPrefix(operation.Path, realize.SharedSurfaceRoot+"/") &&
 			operation.Kind == realize.OperationRemove && !operation.DeletesFile() && operation.OwnershipBefore == realize.OwnershipGenerated {
 			command := "git -C " + diagnostic.ShellQuote(projectDirectory) + " --literal-pathspecs rm --cached"
@@ -1215,6 +1231,9 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		}
 	}
 	plan.Operations = operations
+	if len(removedCopies) != 0 {
+		notices = append(notices, adapter.Notice{Code: "retired_skill_copy_removed", Message: removedCopiesLine(removedCopies)})
+	}
 	if mode == realize.ModeApply && runErr == nil && receiptProblem != "" && appliedBefore.BeforeExists {
 		notices = append(notices, adapter.Notice{Code: "applied_evidence_unavailable", Message: strings.Join(append([]string{receiptProblem}, receiptAdvice...), "; "), TextMessage: strings.Join(append([]string{receiptProblem}, receiptAdvice...), "\n")})
 	}
@@ -1455,8 +1474,10 @@ func realizedSkillTrees(root *os.Root, intents []realize.Intent, carried realize
 }
 
 // Realization leaves a retired tracked skill file in place. Refuse one that
-// Grok or Cursor would still load beside the skill's current copy.
-func refuseStaleSkills(ctx context.Context, root *os.Root, selected []string, scoped realize.Ledger, sharedSkills bool, layout adapter.SkillLayout, skills map[string][]string) error {
+// Grok or Cursor would still load beside the skill's current copy. A tracked
+// realization instead adds each such skill's files to retired, for the planner
+// to delete unless they were edited.
+func refuseStaleSkills(ctx context.Context, root *os.Root, selected []string, scoped realize.Ledger, sharedSkills, trackRealized bool, layout adapter.SkillLayout, skills map[string][]string, retired map[string]bool) error {
 	var retiring []string
 	for _, target := range scoped.Targets {
 		parts := strings.SplitN(target.Path, "/", 3)
@@ -1467,6 +1488,10 @@ func refuseStaleSkills(ctx context.Context, root *os.Root, selected []string, sc
 		tree, written := parts[0]+"/"+parts[1], skills[path.Dir(parts[2])]
 		if written == nil || slices.Contains(written, tree) ||
 			!slices.Contains(layout.UnownedRoots("grok", nil), tree) && !slices.Contains(layout.UnownedRoots("cursor", written), tree) {
+			continue
+		}
+		if trackRealized {
+			retireCopies(scoped, retired, path.Dir(target.Path)+"/")
 			continue
 		}
 		if _, err := root.Lstat(target.Path); errors.Is(err, os.ErrNotExist) {
@@ -1489,6 +1514,33 @@ func refuseStaleSkills(ctx context.Context, root *os.Root, selected []string, sc
 	}
 	slices.Sort(retiring)
 	return cli.Error{ExitCode: cli.ExitOperational, Code: "realization_failed", Actionable: true}.WithMessage("Extra discovered skills would remain: %s. No native files were written. Remove the listed tracked copies from git or move them outside the discovery roots, then run:\n%s", strings.Join(retiring, ", "), cli.RecoveryCommand(ctx, cli.CommandRealize, selected))
+}
+
+// removedCopiesLine counts the removed files in each skill folder.
+func removedCopiesLine(paths []string) string {
+	counts := map[string]int{}
+	for _, name := range paths {
+		parts := strings.SplitN(name, "/", 3)
+		counts[path.Join(parts[:2]...)]++
+	}
+	var folders []string
+	for _, folder := range slices.Sorted(maps.Keys(counts)) {
+		noun := "files"
+		if counts[folder] == 1 {
+			noun = "file"
+		}
+		folders = append(folders, fmt.Sprintf("%s (%d %s)", folder, counts[folder], noun))
+	}
+	return "Removed extra skill copies this project no longer needs from " + strings.Join(folders, ", ") + ". Commit the deletions."
+}
+
+// retireCopies adds the generated files recorded under prefix to retired.
+func retireCopies(scoped realize.Ledger, retired map[string]bool, prefix string) {
+	for _, target := range scoped.Targets {
+		if target.Ownership == realize.OwnershipGenerated && strings.HasPrefix(target.Path, prefix) {
+			retired[target.Path] = true
+		}
+	}
 }
 
 // A symlink to the same directory entry follows its replacement on update.

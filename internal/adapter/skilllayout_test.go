@@ -294,3 +294,33 @@ func TestUnreadableCursorSettingIsANoticeNotARefusal(t *testing.T) {
 		t.Fatalf("Notices() = %+v, want one skill_layout notice naming sqlite3, Grok's extra copy and %q", notices, next)
 	}
 }
+
+// The notice names a change that really restores the import.
+func TestLocalNoticeNamesTheGrokSwitch(t *testing.T) {
+	ctx := WithGrokSystemFiles(t.Context(), defaultSkillSettings(t))
+	home := t.TempDir()
+	t.Setenv("GROK_HOME", home)
+	config := filepath.Join(home, "config.toml")
+	write := func(content string) {
+		t.Helper()
+		if err := os.WriteFile(config, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("[compat.claude]\nskills = false\n")
+	layout := Selection{Agents: []string{"claude-code", "grok"}}.SkillLayout(WithDefaultSkillSettings(ctx))
+	require := func(want string) {
+		t.Helper()
+		notices := layout.LocalNotices(ctx)
+		if len(notices) != 1 || !strings.Contains(notices[0].Message, want) {
+			t.Fatalf("notices = %+v, want %q", notices, want)
+		}
+	}
+	require("Set skills = true under [compat.claude] in " + config)
+	t.Setenv("GROK_CLAUDE_SKILLS_ENABLED", "0")
+	require("Set GROK_CLAUDE_SKILLS_ENABLED=1.")
+	t.Setenv("GROK_CLAUDE_SKILLS_ENABLED", "1")
+	if notices := layout.LocalNotices(ctx); len(notices) != 0 {
+		t.Fatalf("notices after the named change = %+v", notices)
+	}
+}

@@ -51,7 +51,7 @@ Install and update check the resolved plugins against the proposed selection bef
   multiple hosts causes `realization_failed` before any write.
 - **Grok skills.** Grok writes `.grok/skills/<name>/`. When Claude Code, Cursor, or
   `sharedSkills: true` writes a tree Grok can read with its current compatibility settings, Grok can reuse it.
-  An unreadable setting uses the shared tree when enabled or the native tree otherwise, with a `skill_layout` notice. See [skill layout](adapters.md#skill-layout).
+  An unreadable setting uses the shared tree when enabled or the native tree otherwise, with a `skill_layout` notice. A project that tracks realized files assumes the default settings. See [skill layout](adapters.md#skill-layout).
 - **Grok overrides.** `--agent grok` must also name any `claude-code`, `codex`, or
   `cursor` that is configured or keeps outputs. An override that omits Grok must
   avoid creating a second copy of its retained rules or skills. Violations exit

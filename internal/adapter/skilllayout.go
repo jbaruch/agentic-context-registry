@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -69,6 +71,7 @@ type SkillLayout struct {
 	// loaded maps each agent to the written trees it loads, its own first.
 	loaded   map[string][]string
 	problems map[string]error
+	written  []string
 }
 
 // OwnSkillTree is the tree agent writes when the layout gives it one, or ""
@@ -134,7 +137,7 @@ func (selection Selection) SkillLayout(ctx context.Context) SkillLayout {
 
 // VisibleTrees filters this settings snapshot to the trees actually present.
 func (layout SkillLayout) VisibleTrees(written []string) SkillLayout {
-	layout.loaded = make(map[string][]string)
+	layout.loaded, layout.written = make(map[string][]string), written
 	for agent, reads := range layout.readers {
 		if loaded := loadedTrees(reads, written); len(loaded) > 0 {
 			layout.loaded[agent] = loaded
@@ -326,4 +329,42 @@ func (layout SkillLayout) Notices(projectDirectory string) []Notice {
 		notices = append(notices, Notice{Code: CodeSkillLayout, Message: fmt.Sprintf("%s skill settings could not be determined (%s). Using %s so package skills remain available. %s", name, err, tree, copies)})
 	}
 	return notices
+}
+
+// LocalNotices reports agents whose settings on this machine hide every tree
+// that a layout chosen with the default settings gives them.
+func (layout SkillLayout) LocalNotices(ctx context.Context) []Notice {
+	agents := slices.Sorted(maps.Keys(layout.loaded))
+	readers, problems := skillDiscovery(ctx, agents)
+	var notices []Notice
+	for _, agent := range agents {
+		trees := layout.loaded[agent]
+		if len(loadedTrees(readers[agent], layout.written)) != 0 {
+			continue
+		}
+		from := fmt.Sprintf("this project's skills from %s", strings.Join(trees, " and "))
+		message := fmt.Sprintf("%s will not load %s: its skill import is off. %s", agentNames[agent], from, importFix(agent, trees[0]))
+		if err := problems[agent]; err != nil {
+			message = fmt.Sprintf("%s may not load %s: ACR could not read its import setting (%v). If skills are missing: %s", agentNames[agent], from, err, importFix(agent, trees[0]))
+		}
+		notices = append(notices, Notice{Code: CodeSkillLayout, Message: message})
+	}
+	return notices
+}
+
+// importFix says how to turn on the user setting that lets agent load tree.
+func importFix(agent, tree string) string {
+	if agent == "cursor" {
+		return `Turn on "Include Third-Party Plugins, Skills, and Other Configs" in Cursor Settings.`
+	}
+	host := strings.TrimSuffix(strings.TrimPrefix(tree, "."), "/skills")
+	key := "GROK_" + strings.ToUpper(host) + "_SKILLS_ENABLED"
+	if _, ok := os.LookupEnv(key); ok {
+		return "Set " + key + "=1."
+	}
+	config := "~/.grok/config.toml"
+	if dir := os.Getenv("GROK_HOME"); dir != "" {
+		config = filepath.Join(dir, "config.toml")
+	}
+	return fmt.Sprintf("Set skills = true under [compat.%s] in %s, unless your organization's requirements.toml turns it off.", host, config)
 }
