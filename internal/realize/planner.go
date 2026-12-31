@@ -122,9 +122,6 @@ func (planner *Planner) plan(ctx context.Context, projectRoot *os.Root, current,
 	if err != nil {
 		return Plan{}, err
 	}
-	for retired := range retiredCopies(ctx) {
-		delete(gitState.tracked, retired)
-	}
 
 	plan := Plan{NextLedger: Ledger{SchemaVersion: CurrentLedgerSchemaVersion}}
 	var indexed map[string]bool
@@ -149,7 +146,7 @@ func (planner *Planner) plan(ctx context.Context, projectRoot *os.Root, current,
 			plan.receiptCompared[targetPath] = true
 		}
 		if !wanted {
-			planner.planOmitted(&plan, previous, snapshot, gitState.tracked[targetPath], unmodified)
+			planner.planOmitted(&plan, previous, snapshot, gitState.tracked[targetPath] && !retiredCopies(ctx)[targetPath], unmodified)
 			continue
 		}
 		action := intent.Action

@@ -2,6 +2,7 @@ package main
 
 import (
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -84,7 +85,7 @@ func assertRetiredCopiesRemoved(t *testing.T, project *journeyProject, tree stri
 	if check := project.run(cli.ExitChanges, "check"); !strings.Contains(check.output(), copy) {
 		t.Fatalf("check did not report the retired copy:\n%s", check.output())
 	}
-	if realized := project.run(0, "realize"); !strings.Contains(realized.stderr, "Removed skill copies the current layout no longer writes: ") || !strings.Contains(realized.stderr, copy) {
+	if realized := project.run(0, "realize"); !strings.Contains(realized.stderr, "Removed extra skill copies this project no longer needs from "+tree+" (") || strings.Contains(realized.stderr, copy) {
 		t.Fatalf("realize did not say it removed the retired copy:\n%s", realized.output())
 	}
 	project.run(0, "check")
@@ -131,7 +132,7 @@ func TestTrackedUpgradeKeepsEditedSkillCopy(t *testing.T) {
 	copy := ".cursor/skills/acr__example__skills__review/SKILL.md"
 	before := readProjectText(t, project.root, copy)
 	for _, command := range []string{"check", "realize"} {
-		if run := project.run(cli.ExitOperational, command); !strings.Contains(run.stderr, "Extra discovered skills would remain: "+copy+". No native files were written.") {
+		if run := project.run(cli.ExitConflict, command); !strings.Contains(run.stderr, "refusing to remove modified managed output: "+copy) {
 			t.Fatalf("%s did not name the edited copy:\n%s", command, run.output())
 		}
 	}
@@ -141,6 +142,14 @@ func TestTrackedUpgradeKeepsEditedSkillCopy(t *testing.T) {
 	if status := runDocsGit(t, project.root, "status", "--porcelain"); status != "" {
 		t.Fatalf("a refused realize changed the tree:\n%s", status)
 	}
+	// The advice works: once the edited copies are gone, the rest is cleaned up.
+	for _, name := range []string{copy, path.Dir(copy) + "/references/notes.md"} {
+		if err := os.Remove(filepath.Join(project.root, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	project.run(0, "realize")
+	project.run(0, "check")
 }
 
 // The first realize that turns sharedSkills off deletes the shared copies
