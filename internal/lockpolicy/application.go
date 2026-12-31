@@ -153,7 +153,7 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 }
 
 func applyError(commandErr, policyErr error, projectDirectory string) error {
-	if policyErr == nil {
+	if policyErr == nil || errors.Is(commandErr, dependency.ErrMissingProjectWithLock) && errors.Is(policyErr, dependency.ErrMissingProjectWithLock) {
 		return commandErr
 	}
 	fix := "resolve that and run '" + cli.ProjectCommand(projectDirectory, "acr", "init") + "' to apply it"
