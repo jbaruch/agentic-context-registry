@@ -14,6 +14,7 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
+	"github.com/jbaruch/agentic-context-registry/internal/freshness"
 	"github.com/jbaruch/agentic-context-registry/internal/lockpolicy"
 	"github.com/jbaruch/agentic-context-registry/internal/preserve"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
@@ -271,7 +272,7 @@ func blockedFailure(paths adapter.BlockedOutputs, status, command string) *cli.E
 }
 
 // Receipt-only paths can block a rebuild, but never authorize removing a file.
-func checkReceiptCoverage(ctx context.Context, root *os.Root, file realize.StateFile, next realize.Ledger, retiring ...realize.Target) error {
+func checkReceiptCoverage(ctx context.Context, root *os.Root, file realize.StateFile, state dependency.State, next realize.Ledger, retiring ...realize.Target) error {
 	if !file.BeforeExists {
 		return nil
 	}
@@ -295,12 +296,14 @@ func checkReceiptCoverage(ctx context.Context, root *os.Root, file realize.State
 		covered[target.Path] = true
 	}
 	var paths []string
+	var leftovers []realize.Target
 	for _, target := range previous.Targets {
 		if covered[target.Path] || delivered.has(target) {
 			continue
 		}
 		if _, err := root.Lstat(target.Path); !errors.Is(err, os.ErrNotExist) {
 			paths = append(paths, target.Path)
+			leftovers = append(leftovers, target)
 		}
 	}
 	if len(paths) == 0 {
@@ -309,7 +312,56 @@ func checkReceiptCoverage(ctx context.Context, root *os.Root, file realize.State
 	slices.Sort(paths)
 	if len(next.Targets) != 0 {
 		// The lock is intact; its selection no longer covers these earlier outputs.
-		return cli.Error{Code: "realization_conflict", ExitCode: cli.ExitConflict, Actionable: true}.WithMessage("%s lists files from an earlier selection that %s no longer owns: %s. Nothing was changed. Registered hooks can still run.\nMove them elsewhere or review them, then run the command again.", appliedPath, dependency.LockFilename, strings.Join(paths, ", "))
+		remedy, args := leftoverRemedy(cli.RecoveryProject(ctx, root.Name()), state, next, leftovers)
+		return cli.Error{Code: "realization_conflict", ExitCode: cli.ExitConflict, Actionable: true}.WithMessage("%s lists files from an earlier selection that %s no longer owns: %s. Nothing was changed. Registered hooks can still run.\n"+remedy, append([]any{appliedPath, dependency.LockFilename, strings.Join(paths, ", ")}, args...)...)
 	}
 	return cli.Error{Code: "realization_conflict", ExitCode: cli.ExitConflict, Actionable: true}.WithMessage("%s lacks ownership records for these files from %s: %s. Earlier hooks may still run.\nRestore the original lock from backup, or restore the original package versions and agents before running\n%s", dependency.LockFilename, appliedPath, strings.Join(paths, ", "), cli.ProjectCommand(cli.RecoveryProject(ctx, root.Name()), "acr", "install"))
+}
+
+// leftoverRemedy names the shortest proven way to let the current lock remove
+// earlier outputs. Re-selecting an agent recreates its files' ownership; any
+// other output needs the selection this checkout last applied.
+// It returns a message format whose line breaks survive diagnostic escaping.
+func leftoverRemedy(project string, state dependency.State, next realize.Ledger, leftovers []realize.Target) (string, []any) {
+	declared := map[string]bool{}
+	for _, locked := range state.Lock.Dependencies {
+		declared[locked.Source] = true
+	}
+	selected, _ := dependency.OutputOwners(next)
+	selected = append(selected, state.Project.Agents...)
+	var agents, sources []string
+	for _, target := range leftovers {
+		for _, entry := range target.Entries {
+			switch {
+			case target.Owner != realize.OwnerCoordinator && (declared[entry.Source] || entry.Source == freshness.Source) && !slices.Contains(selected, entry.Adapter):
+				agents = append(agents, entry.Adapter)
+			case entry.Source != freshness.Source:
+				sources = append(sources, entry.Source)
+			}
+		}
+	}
+	if len(sources) != 0 {
+		slices.Sort(sources)
+		sources = slices.Compact(sources)
+		commands := make([]string, 0, len(sources))
+		for _, source := range sources {
+			commands = append(commands, cli.ProjectCommand(project, "acr", "uninstall", source))
+		}
+		return "They come from %s, and this lock no longer delivers them, so ACR cannot remove them. Restore the %s and %s this checkout last applied, then run\n%s\nThen restore the current %s and %s and run the command again.",
+			[]any{strings.Join(sources, ", "), dependency.ProjectFilename, dependency.LockFilename, strings.Join(commands, " && "), dependency.ProjectFilename, dependency.LockFilename}
+	}
+	if len(agents) == 0 {
+		return "This lock no longer delivers them, so ACR cannot remove them.", nil
+	}
+	slices.Sort(agents)
+	agents = slices.Compact(agents)
+	pronoun := "it"
+	if len(agents) > 1 {
+		pronoun = "them"
+	}
+	selected = append(selected, agents...)
+	slices.Sort(selected)
+	words := append(append([]string{"acr", "init"}, cli.InitAgentFlags(slices.Compact(selected))...), "--non-interactive")
+	command := cli.ProjectCommand(project, words...) + " && " + cli.ProjectCommand(project, "acr", "install")
+	return "They are for %s, which %s no longer selects. To remove them, select %s again and reinstall, then run the command again:\n%s", []any{strings.Join(agents, ", "), dependency.ProjectFilename, pronoun, command}
 }
