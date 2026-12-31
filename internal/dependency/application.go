@@ -490,8 +490,7 @@ func sameFiles(state State, next realize.Ledger, source string) bool {
 }
 
 type sourceFile struct {
-	path  string
-	entry realize.Entry
+	path, hash string
 }
 
 func sourceFiles(ledger realize.Ledger, source string) map[sourceFile]bool {
@@ -499,7 +498,7 @@ func sourceFiles(ledger realize.Ledger, source string) map[sourceFile]bool {
 	for _, target := range ledger.Targets {
 		for _, entry := range target.Entries {
 			if entry.Source == source {
-				files[sourceFile{target.Path, entry}] = true
+				files[sourceFile{target.Path, entry.ManagedHash}] = true
 			}
 		}
 	}
