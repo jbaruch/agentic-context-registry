@@ -538,6 +538,12 @@ func (service *Service) Resume(ctx context.Context, root, source string, dryRun 
 		return ChangeResult{}, &NotDeclaredError{Source: source}
 	}
 	if state.Project.Dependencies[index].Hold == nil {
+		// Do not report success from files a pending transaction could roll back.
+		if !dryRun {
+			if err := checkClaimedState(ctx, project, beforeFiles); err != nil {
+				return ChangeResult{}, err
+			}
+		}
 		return ChangeResult{}, &NotHeldError{Source: source, Requested: state.Project.Dependencies[index].Requested}
 	}
 	before := cloneState(state)
