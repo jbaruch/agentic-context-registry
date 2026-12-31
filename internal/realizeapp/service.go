@@ -1420,14 +1420,12 @@ func refuseStaleSkills(ctx context.Context, root *os.Root, selected []string, sc
 			continue
 		}
 		tree, written := parts[0]+"/"+parts[1], skills[path.Dir(parts[2])]
-		if written == nil || slices.Contains(written, tree) {
+		if written == nil || slices.Contains(written, tree) ||
+			!slices.Contains(layout.UnownedRoots("grok", nil), tree) && !slices.Contains(layout.UnownedRoots("cursor", written), tree) {
 			continue
 		}
 		if trackRealized {
 			retireCopies(scoped, retired, path.Dir(target.Path)+"/")
-			continue
-		}
-		if !slices.Contains(layout.UnownedRoots("grok", nil), tree) && !slices.Contains(layout.UnownedRoots("cursor", written), tree) {
 			continue
 		}
 		if _, err := root.Lstat(target.Path); errors.Is(err, os.ErrNotExist) {
