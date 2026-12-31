@@ -457,8 +457,8 @@ func changeOutput(invocation cli.Invocation, result ChangeResult, notices []cli.
 }
 
 // Receipt names the package an install put in place, its version and source.
-// It is empty for other commands. Only a repeat that wrote no lock row and, per
-// written, no native files says "Already".
+// It is empty for other commands. A repeat that changed no lock row says
+// "Already" unless this run wrote files (written) and the package had none yet.
 func (result ChangeResult) Receipt(invocation cli.Invocation, written bool) string {
 	source := invocation.Source
 	if i := slices.IndexFunc(result.Dependencies, func(locked LockedDependency) bool {
@@ -480,7 +480,7 @@ func (result ChangeResult) Receipt(invocation cli.Invocation, written bool) stri
 		verb, past = "lock", "Locked"
 	}
 	switch {
-	case !result.Changed && !written:
+	case !result.Changed && (!written || hasFiles(*state, source)):
 		past = "Already " + strings.ToLower(past)
 	case invocation.DryRun:
 		past = "Would " + verb
@@ -506,6 +506,14 @@ func updatePreview(invocation cli.Invocation, result ChangeResult) string {
 		}
 	}
 	return ""
+}
+
+// hasFiles reports whether an earlier run wrote files for source.
+func hasFiles(state State, source string) bool {
+	ledger, err := realize.DecodeLedger(state.Lock.Realization)
+	return err == nil && slices.ContainsFunc(ledger.Targets, func(target realize.Target) bool {
+		return slices.ContainsFunc(target.Entries, func(entry realize.Entry) bool { return entry.Source == source })
+	})
 }
 
 // Details reports versions and barriers independently of the dependency write status.
