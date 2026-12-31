@@ -88,7 +88,7 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 				lockOnly = &first.pkg
 			}
 		}
-		result.Notices = append(result.Notices, application.unselectedNotices(ctx, invocation.ProjectDirectory, invocation.Output, contents, lockOnly, application.interactive(invocation))...)
+		result.Notices = append(result.Notices, application.unselectedNotices(ctx, invocation.ProjectDirectory, invocation.Output, contents, lockOnly, application.interactive(invocation), readsPackages(invocation.Command))...)
 	}
 	return result, err
 }
@@ -224,6 +224,12 @@ func (application *Application) interactive(invocation cli.Invocation) bool {
 }
 
 // realizesProject lists commands that apply the stored selection by default.
+// readsPackages reports whether command already loads the locked packages,
+// so its advice may load them too; verify, outdated and resume do not.
+func readsPackages(command cli.Command) bool {
+	return realizesProject(command) || command == cli.CommandCheck
+}
+
 func realizesProject(command cli.Command) bool {
 	switch command {
 	case cli.CommandInstall, cli.CommandUpdate, cli.CommandUninstall, cli.CommandRealize:
