@@ -1242,7 +1242,7 @@ func TestGrokRefusesRetainedTrackedSkill(t *testing.T) {
 	}
 	before := hashProjectTree(t, root)
 	for _, mode := range []realize.Mode{realize.ModeCheck, realize.ModeApply} {
-		if _, err = service.Run(isolatedSkillContext(t), root, nil, mode); err == nil || !strings.Contains(err.Error(), "Extra discovered skills would remain: "+retained) || !reflect.DeepEqual(before, hashProjectTree(t, root)) {
+		if _, err = service.Run(isolatedSkillContext(t), root, nil, mode); err == nil || !strings.Contains(err.Error(), "old skill copies that an agent would load twice: "+filepath.Dir(retained)+". ") || !reflect.DeepEqual(before, hashProjectTree(t, root)) {
 			t.Fatalf("%s kept a tracked copy Grok loads: %v", mode, err)
 		}
 	}

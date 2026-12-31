@@ -1390,8 +1390,17 @@ func refuseStaleSkills(ctx context.Context, root *os.Root, selected []string, sc
 	if len(retiring) == 0 {
 		return nil
 	}
+	// Every file of the skill must leave the index before realize can delete the copy.
+	project := cli.RecoveryProject(ctx, root.Name())
+	command := "git -C " + diagnostic.ShellQuote(project) + " --literal-pathspecs rm -r -q --cached --"
+	for i, descriptor := range retiring {
+		retiring[i] = path.Dir(descriptor)
+	}
 	slices.Sort(retiring)
-	return cli.Error{ExitCode: cli.ExitOperational, Code: "realization_failed", Actionable: true}.WithMessage("Extra discovered skills would remain: %s. No native files were written. Remove the listed tracked copies from git or move them outside the discovery roots, then run:\n%s", strings.Join(retiring, ", "), cli.RecoveryCommand(ctx, cli.CommandRealize, selected))
+	for _, folder := range retiring {
+		command += " " + diagnostic.ShellQuote(folder)
+	}
+	return cli.Error{ExitCode: cli.ExitOperational, Code: "realization_failed", Actionable: true}.WithMessage("Git tracks old skill copies that an agent would load twice: %s. Nothing was changed. To stop tracking them and let ACR remove them, run:\n%s && %s", strings.Join(retiring, ", "), command, cli.RecoveryCommand(ctx, cli.CommandRealize, selected))
 }
 
 // removedCopiesLine counts the removed files in each skill folder.

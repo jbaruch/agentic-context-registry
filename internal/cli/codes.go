@@ -193,6 +193,7 @@ var NoticeCodes = []string{
 	"package_cleanup_failed",
 	"retired_skill_copy_removed",
 	"skill_layout",
+	"tracked_shared_skill_retained",
 	"skill_path_unknown",
 	"skill_stage_kept",
 	"skill_stage_scan_failed",

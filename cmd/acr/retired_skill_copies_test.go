@@ -2,6 +2,7 @@ package main
 
 import (
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
 	"strings"
@@ -159,5 +160,30 @@ func TestTrackedSharedSkillsFlipRemovesSharedCopies(t *testing.T) {
 	assertRetiredCopiesRemoved(t, project, realize.SharedSurfaceRoot)
 	if loadJourneyState(t, project).Project.SharedSkills {
 		t.Fatal("realize kept sharedSkills on")
+	}
+}
+
+// Without track_realized ACR leaves tracked files alone. The one command it
+// prints must be enough, whatever files the skill has.
+func TestUntrackedUpgradeCommandClearsRetiredSkill(t *testing.T) {
+	project := retiredLayoutProject(t, []string{"claude-code", "cursor"}, ".cursor/skills", "cursor", "1.1.2", false, false)
+	state := loadJourneyState(t, project)
+	state.Project.TrackRealized = false
+	if err := dependency.WriteState(project.root, state); err != nil {
+		t.Fatal(err)
+	}
+	folder := ".cursor/skills/acr__example__skills__review"
+	refused := project.run(cli.ExitOperational, "check").stderr
+	start, end := strings.Index(refused, "git -C "), strings.Index(refused, " && acr realize")
+	if start < 0 || end < start || !strings.Contains(refused, folder+". Nothing was changed.") {
+		t.Fatalf("check did not print the command:\n%s", refused)
+	}
+	if output, err := exec.Command("sh", "-c", refused[start:end]).CombinedOutput(); err != nil {
+		t.Fatalf("%s: %v: %s", refused[start:end], err, output)
+	}
+	project.run(0, "realize")
+	project.run(0, "check")
+	if _, err := os.Lstat(filepath.Join(project.root, folder, "SKILL.md")); !os.IsNotExist(err) {
+		t.Fatalf("the old copy remains: %v", err)
 	}
 }

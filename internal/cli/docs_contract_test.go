@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -209,6 +210,33 @@ func TestMachineReadableCodeRegistriesMatchDocs(t *testing.T) {
 	}
 	assertStringSet(t, "documented refusal codes", documentedRefusals, refusals)
 	assertStringSet(t, "documented notice codes", documentedNotices, notices)
+}
+
+// A notice whose code is written in place must be registered, so docs list it.
+func TestLiteralNoticeCodesAreRegistered(t *testing.T) {
+	t.Parallel()
+
+	registered := uniqueStrings(t, "NoticeCodes", NoticeCodes)
+	literal := regexp.MustCompile(`Notice\{Code: "([^"]+)"`)
+	found := 0
+	err := filepath.WalkDir(filepath.Join(docsRepositoryRoot(t), "internal"), func(name string, entry fs.DirEntry, err error) error {
+		if err != nil || entry.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			return err
+		}
+		for _, match := range literal.FindAllStringSubmatch(readDocsFile(t, name), -1) {
+			found++
+			if !registered[match[1]] {
+				t.Errorf("%s emits notice %q, which NoticeCodes does not list", name, match[1])
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if found == 0 {
+		t.Fatal("found no notices to check")
+	}
 }
 
 func docsRepositoryRoot(t *testing.T) string {
