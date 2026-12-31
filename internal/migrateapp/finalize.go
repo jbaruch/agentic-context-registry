@@ -605,7 +605,7 @@ func finalizationRecords(plan migrate.FinalizePlan, ledger realize.Ledger) ([]mi
 func nativeReplacement(native string, candidates []string) string {
 	rank := func(candidate string) int {
 		score := 0
-		if strings.TrimPrefix(path.Base(candidate), "acr__") == strings.TrimPrefix(path.Base(native), "tessl__rule__") {
+		if strings.HasSuffix(path.Base(candidate), "__"+strings.TrimPrefix(path.Base(native), "tessl__rule__")) {
 			score += 2
 		}
 		if path.Dir(candidate) == path.Dir(native) {
