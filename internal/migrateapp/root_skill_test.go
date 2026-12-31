@@ -257,7 +257,7 @@ func TestTesslMigrationOutcomes(t *testing.T) {
 	root := t.TempDir()
 	args := []string{"migrate", "tessl", "--project", root, "--vendor-unmapped", "--non-interactive"}
 	out, stderr, exit := runCLI(t, app, args...)
-	if exit != 0 || !strings.Contains(out, "No Tessl installation") {
+	if exit != 0 || !strings.Contains(out, "No Tessl installation") || strings.Contains(out, "keeps Tessl in place") {
 		t.Errorf("empty: %d %s %s", exit, out, stderr)
 	}
 	writeProjectFile(t, root, "tessl.json", `{"dependencies":{}}`)

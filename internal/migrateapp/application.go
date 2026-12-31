@@ -228,7 +228,7 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 		check := invocation
 		check.Command = cli.CommandCheck
 		message += diagnostic.Textf("To check the result, run\n%s\n", check.AuthorCommand())
-	case !report.FinalizationReady && !invocation.Finalize:
+	case !report.FinalizationReady && !invocation.Finalize && !report.NoTesslInstallation():
 		invocation.Finalize, invocation.DryRun = true, true
 		lead := "To see what keeps Tessl in place, run"
 		if applied {

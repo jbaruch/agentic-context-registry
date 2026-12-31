@@ -110,6 +110,12 @@ const MigrationReportSchemaVersion = 3
 
 const CodeTesslNotInstalled = "tessl_not_installed"
 
+// NoTesslInstallation reports a coexistence run that found nothing of Tessl,
+// so there is nothing to migrate and nothing to finalize.
+func (report MigrationReport) NoTesslInstallation() bool {
+	return report.Mode == "coexistence" && len(report.Project.Agents) == 0 && len(report.Notes)+len(report.Blockers)+len(report.Packages) == 0
+}
+
 // MigrationReport is the deterministic coexistence apply/dry-run contract.
 // Version 3 adds acceptance and acceptedChanges, the reviewed-change evidence
 // a finalization preview issues and a finalization replays.
@@ -290,7 +296,7 @@ func coexistenceNotice(report MigrationReport) (string, bool) {
 		}
 		return "Found tessl.json but the .tessl installation is missing. Nothing was written.\nTo migrate this project, restore the Tessl installation and retry.\n", true
 	}
-	if report.Mode == "coexistence" && len(report.Project.Agents) == 0 && len(report.Notes)+len(report.Blockers)+len(report.Packages) == 0 {
+	if report.NoTesslInstallation() {
 		return report.RecoveryMessage() + "No Tessl installation found in this project. Nothing to migrate or write.\n", true
 	}
 	return "", false
