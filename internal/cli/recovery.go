@@ -18,6 +18,16 @@ type commandLine struct {
 	project      string
 	options      [][]string
 	operands     []string
+	wait         func() error
+}
+
+// ReportLockWait emits at most one terminal notice during a command.
+func ReportLockWait(ctx context.Context) error {
+	line, _ := ctx.Value(commandLineKey{}).(commandLine)
+	if line.wait != nil {
+		return line.wait()
+	}
+	return nil
 }
 
 // RecoveryCommand carries the caller's arguments to the recovery step. A new
@@ -101,6 +111,19 @@ func InstallAfterSetupCommand(ctx context.Context) string {
 		return name == "--freshness"
 	})
 	return line.recoveryCommand(CommandInstall, []string{})
+}
+
+// ApplyRecoveryCommand suggests a repair that writes even after a preview.
+func ApplyRecoveryCommand(ctx context.Context, project string, command Command, agents []string) string {
+	line, _ := ctx.Value(commandLineKey{}).(commandLine)
+	if line.project == "" {
+		line.project = project
+	}
+	line.options = slices.DeleteFunc(slices.Clone(line.options), func(option []string) bool {
+		name, _, _ := strings.Cut(option[0], "=")
+		return name == "--dry-run"
+	})
+	return line.recoveryCommand(command, agents)
 }
 
 // RealizeRecoveryCommand retains the effective project and preview mode even
@@ -260,12 +283,4 @@ func errorRecoveryCommand(err error, project string, agents []string) string {
 		agents = nil
 	}
 	return AgentProjectCommand(project, agents, e.command, e.args...)
-}
-
-// BindProject supplies the checkout for a validation error returned by a project API.
-func BindProject(err error, project string) error {
-	if command := errorRecoveryCommand(err, project, nil); command != "" {
-		return &projectCommandError{cause: diagnostic.WithAdvice(err, command)}
-	}
-	return err
 }

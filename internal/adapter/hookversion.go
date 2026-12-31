@@ -2,9 +2,6 @@ package adapter
 
 import (
 	"encoding/json"
-	"errors"
-	"fmt"
-	"io/fs"
 
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
 )
@@ -12,11 +9,12 @@ import (
 // OwnJSONHookVersion preserves a user-owned schema field while continuing
 // to manage a version field already recorded in the ledger.
 func OwnJSONHookVersion(project Snapshot, previous realize.Ledger, adapterID, hooksPath string, owner OwnerRef) (bool, error) {
-	absent, err := jsonHookVersionAbsent(project, hooksPath)
+	document, err := ReadHookObject(project, hooksPath)
 	if err != nil {
 		return false, err
 	}
-	return absent || jsonHookVersionOwned(previous, adapterID, hooksPath, owner), nil
+	_, exists := document["version"]
+	return !exists || jsonHookVersionOwned(previous, adapterID, hooksPath, owner), nil
 }
 
 func jsonHookVersionOwned(previous realize.Ledger, adapterID, hooksPath string, versionOwner OwnerRef) bool {
@@ -37,21 +35,26 @@ func jsonHookVersionOwned(previous realize.Ledger, adapterID, hooksPath string, 
 	return false
 }
 
-func jsonHookVersionAbsent(project Snapshot, hooksPath string) (bool, error) {
-	file, err := project.ReadFile(hooksPath)
-	if errors.Is(err, fs.ErrNotExist) {
-		return true, nil
+// ReadHookObject reads an optional JSON hook configuration before planning its entries.
+func ReadHookObject(project Snapshot, path string) (map[string]json.RawMessage, error) {
+	file, exists, err := readOptional(liveConfigSnapshot(project), path)
+	if err != nil || !exists {
+		return nil, err
 	}
-	if err != nil {
-		return false, err
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(file.Content, &fields); err != nil {
+		return nil, BlockedOutputs{path: "invalid JSON hook config: " + err.Error()}
 	}
 	if err := ValidateUniqueJSONMembers(file.Content); err != nil {
-		return false, fmt.Errorf("%s: %w", hooksPath, err)
+		return nil, BlockedFile(path, err)
 	}
-	var document map[string]json.RawMessage
-	if err := json.Unmarshal(file.Content, &document); err != nil {
-		return false, NativeError(CodeInvalidNativeEvent, "decode %s: %v", hooksPath, err)
+	return fields, nil
+}
+
+// Config parsers must see a blocked entry even when generated-file comparison treats it as absent.
+func liveConfigSnapshot(project Snapshot) Snapshot {
+	if comparison, ok := project.(projectionSnapshot); ok {
+		return comparison.Snapshot
 	}
-	_, exists := document["version"]
-	return !exists, nil
+	return project
 }

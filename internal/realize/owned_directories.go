@@ -128,9 +128,12 @@ func AppliedReceiptState(before StateFile, ledger, merged Ledger) StateFile {
 	before.Path, before.Mode = appliedReceiptPath, 0o644
 	before.Content = nil
 	before.afterApplyWithDirectories = func(root *os.Root, created []directoryBinding) ([]byte, error) {
+		var shared []sharedHost
 		needed := directorySpellings{}
 		for _, target := range merged.Targets {
-			if target.Ownership == OwnershipGenerated {
+			if target.Ownership == OwnershipShared {
+				shared = append(shared, sharedHost{target.Path, target.Entries})
+			} else if target.Ownership == OwnershipGenerated {
 				walkDirectoryParents(target.Path, needed.add)
 			}
 		}
@@ -148,7 +151,7 @@ func AppliedReceiptState(before StateFile, ledger, merged Ledger) StateFile {
 			}
 		}
 		slices.SortFunc(observed, func(a, b directoryBinding) int { return strings.Compare(a.Path, b.Path) })
-		return encodeAppliedReceipt(root, ledger, observed)
+		return encodeAppliedReceipt(root, ledger, observed, shared)
 	}
 	return before
 }

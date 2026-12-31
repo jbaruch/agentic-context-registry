@@ -270,6 +270,8 @@ func TestWindowsNativeCodexProjectRefusals(t *testing.T) {
 	}{
 		{"command", "codex", "not_implemented", "supported Unix host", cli.ExitOperational, []string{"update"}},
 		{"configured adapter", "cursor", "not_implemented", "only codex", cli.ExitOperational, []string{"install", source}},
+		{"unsupported layout without lock", "cursor", "not_implemented", "supported Unix host", cli.ExitOperational, []string{"realize"}},
+		{"uninstall without lock", "cursor", "not_implemented", "supported Unix host", cli.ExitOperational, []string{"uninstall", source}},
 		{"explicit adapter", "codex", "not_implemented", "configured Codex adapter", cli.ExitOperational, []string{"realize", "--agent", "cursor"}},
 		{"Unix hook", "codex", "incompatible_package", "Unix-only", cli.ExitConflict, []string{"install", hooks}},
 		{"OS allowlist", "codex", "incompatible_package", "does not allow this OS", cli.ExitConflict, []string{"install", unix}},
@@ -285,6 +287,25 @@ func TestWindowsNativeCodexProjectRefusals(t *testing.T) {
 			assertWindowsProjectUnclaimed(t, root)
 		})
 	}
+	t.Run("missing uninstall lock", func(t *testing.T) {
+		root := windowsProjectCheckout(t, "codex")
+		state := dependency.State{Project: dependency.Project{
+			SchemaVersion: dependency.CurrentSchemaVersion, Agents: []string{"codex"}, Freshness: "none",
+			Dependencies: []dependency.Declaration{{Source: source, Requested: "v1.0.0"}},
+		}, Lock: dependency.Lockfile{SchemaVersion: dependency.CurrentSchemaVersion}}
+		data, _, err := dependency.MarshalState(state)
+		if err != nil {
+			t.Fatal(err)
+		}
+		windowsProjectWrite(t, filepath.Join(root, dependency.ProjectFilename), string(data))
+		before := snapshotProjectTree(t, root)
+		stderr := runWindowsProject(t, root, remote, cli.ExitConflict, "uninstall", source, "--lock-only")
+		if !strings.Contains(stderr, "acr install "+source+"@v1.0.0") {
+			t.Fatalf("missing-lock refusal: %s", stderr)
+		}
+		assertTreeUnchanged(t, before, root, "missing-lock refusal")
+		assertWindowsProjectUnclaimed(t, root)
+	})
 	t.Run("oversized Windows launcher", func(t *testing.T) {
 		root := windowsProjectCheckout(t, "codex")
 		const requested = "v1.0.0"

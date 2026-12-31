@@ -990,7 +990,12 @@ func resume(root *os.Root, plan Plan, state fileState, excludedSelection bool) (
 		return plan, refuse("receipt_conflict", ReceiptPath, "conversion input differs", "rerun with the same --conversion-input bytes or restore the original source for a different migration")
 	}
 	if rec.Options != plan.options || rec.Output == nil || rec.Package == "" || rec.SourcePackage == "" {
-		return plan, refuse("receipt_conflict", ReceiptPath, "receipt conversion options or required fields differ", "restore the original source for a different migration")
+		failure := refuse("receipt_conflict", ReceiptPath, "receipt conversion options or required fields differ", "restore the original source for a different migration")
+		if rec.Options.Repository != plan.options.Repository && rec.Package != "" && rec.Options.Repository == "https://github.com/"+rec.Package {
+			failure.RecordedOptions = rec.Options
+			failure.TextReason = fmt.Sprintf("The Tessl conversion recorded %s. You requested %s. Nothing changed.", diagnostic.Token(rec.Options.Repository), diagnostic.Token(plan.options.Repository))
+		}
+		return plan, failure
 	}
 	if excludedSelection {
 		selected := plan.options.PackageRoot

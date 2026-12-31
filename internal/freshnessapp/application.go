@@ -66,8 +66,8 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 	if invocation.FreshnessExplicit {
 		requested = freshness.Policy(invocation.Freshness)
 	}
+	policy, _, _ := configuration(root, requested)
 	if application.setupErr != nil {
-		policy, _, _ := configuration(root, requested)
 		result := Result{
 			Policy:   policy,
 			Outdated: []dependency.OutdatedDependency{},

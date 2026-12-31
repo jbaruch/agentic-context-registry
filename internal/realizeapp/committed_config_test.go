@@ -306,7 +306,7 @@ func TestSharedConfigAfterUnmanagedRemoval(t *testing.T) {
 						args = append(args, state.Project.Dependencies[0].Source)
 					}
 					_, stderr, code := runCLI(t, application, args...)
-					if code != cli.ExitConflict || !strings.Contains(stderr, "ledger-owned structured entry start was edited or removed: restore the managed entry") {
+					if code != cli.ExitConflict || !strings.Contains(stderr, "ACR's start entry") || !strings.Contains(stderr, "move ") {
 						t.Fatalf("%s exit = %d, stderr = %q; want managed-entry conflict", command, code, stderr)
 					}
 				}

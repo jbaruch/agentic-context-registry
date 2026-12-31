@@ -32,7 +32,7 @@ func hasCarriedAntigravity(carried realize.Ledger) bool {
 
 // When Antigravity is selected, delegated rules must be produced in this run.
 // Carried ownership can cause duplicate delivery but cannot prove current delivery.
-func verifyAntigravitySurfaces(packages []adapter.Package, intents []realize.Intent, scoped, carried realize.Ledger, snapshot adapter.Snapshot, selected []string, temporarySelection bool, projectDirectory string, override []string) error {
+func verifyAntigravitySurfaces(packages []adapter.Package, intents []realize.Intent, scoped, carried realize.Ledger, snapshot adapter.Snapshot, selected []string, temporarySelection bool, projectDirectory, preview string) error {
 	sharedRoot := adapter.AntigravityRuleFile
 	if slices.ContainsFunc(packages, func(p adapter.Package) bool { return len(p.Manifest.Artifacts.Rules) != 0 }) {
 		var err error
@@ -142,7 +142,7 @@ func verifyAntigravitySurfaces(packages []adapter.Package, intents []realize.Int
 			content = file.Content
 		}
 		if err := adapter.VerifyAntigravityRuleContent(content); err != nil {
-			return diagnostic.WithAdvice(err, "preview the repaired rule host with "+cli.AgentProjectCommand(projectDirectory, override, "realize", "--dry-run"))
+			return diagnostic.WithAdvice(err, "preview the repaired rule host with "+preview)
 		}
 	}
 	for _, source := range slices.Sorted(maps.Keys(rootRules)) {

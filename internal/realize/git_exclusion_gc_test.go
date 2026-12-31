@@ -34,7 +34,11 @@ func TestCollectRemovedWorktreeExclusions(t *testing.T) {
 				t.Fatalf("realization did not stop at exclusion write: %v", err)
 			}
 
-			parent := t.TempDir()
+			// Recovery advice names the directory Git reports, with symlinks resolved.
+			parent, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
 			repo := filepath.Join(parent, "main")
 			worktree, live := filepath.Join(parent, "removed"), filepath.Join(parent, "live")
 			initGit(t, repo)
@@ -290,7 +294,7 @@ func TestCollectRemovedWorktreeExclusions(t *testing.T) {
 				git("worktree", "remove", "--force", worktree)
 				_, err := apply(live, "live.md", empty)
 				var busy *TransactionBusyError
-				if !errors.As(err, &busy) || !strings.Contains(err.Error(), "In that project, run 'acr realize --project '.''") ||
+				if !errors.As(err, &busy) || !strings.Contains(err.Error(), "In that project, run 'acr realize --project '"+repo+"''") ||
 					crashed != readFile(t, repo, gitExcludePath) || !strings.Contains(crashed, "/stale.md\n") {
 					t.Fatalf("pending fence did not preserve the exclusion file or name recovery: %v", err)
 				}

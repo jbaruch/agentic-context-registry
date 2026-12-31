@@ -65,7 +65,11 @@ func journeyHelpSuccess(t *testing.T) int {
 			}
 		}
 		flagForm := project.runBinaryBare(binary, 0, append(leaf.Args(), "--help")...)
-		if flagForm.stdout != perCommand.stdout {
+		if leaf.Command == "migrate" && leaf.Subcommand == "tessl-plugin" {
+			if !strings.Contains(flagForm.stdout, "remove supported Tessl metadata") || strings.Contains(flagForm.stdout, "--vendor-unmapped") {
+				t.Errorf("missing producer-specific help: %s", flagForm.stdout)
+			}
+		} else if flagForm.stdout != perCommand.stdout {
 			t.Errorf("acr %s --help differs from acr help %s", leaf.String(), leaf.Command)
 		}
 		proven++

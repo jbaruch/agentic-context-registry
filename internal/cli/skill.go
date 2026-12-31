@@ -27,7 +27,7 @@ func SkillCLIReference() string {
 		case metaVersion:
 			help = versionHelp()
 		default:
-			help = helpFor(Command(leaf.Command))
+			help = helpFor(Command(leaf.Command), leaf.Subcommand)
 		}
 		fmt.Fprintf(&reference, "\n## acr %s\n\n```text\n%s```\n", leaf, help)
 	}

@@ -306,18 +306,16 @@ func (engine *Engine) runRoot(ctx context.Context, root *os.Root, project *Proje
 	} else if _, err := recoverPendingTransaction(ctx, claim); err != nil {
 		return Plan{}, err
 	}
-	if err := cleanStagingTransactions(claim); err != nil {
-		return Plan{}, err
-	}
 	plan, vendors, err := prepare(claim, &claim.exclusion)
 	if err != nil {
 		return plan, err
 	}
-	if err := claim.verifyProject(); err != nil || !hasWork(plan, vendors) {
-		return plan, err
-	}
-	if legacy == nil && stateFinalizer == nil {
+	work := hasWork(plan, vendors)
+	if work && legacy == nil && stateFinalizer == nil {
 		return plan, errors.New("apply mode requires a transactional ledger finalizer")
+	}
+	if err := cleanStagingTransactions(claim); err != nil || !work {
+		return plan, err
 	}
 	if err := engine.applyPlanJournaled(ctx, plan, current, legacy, vendors, claim); err != nil {
 		return plan, err

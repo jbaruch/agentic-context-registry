@@ -268,6 +268,18 @@ func hasExactPath(root *os.Root, target string) (bool, error) {
 
 const editedGenerated = "managed generated output was modified"
 
+// UnownedModeConflict checks the mode before adopting an existing file.
+// An unspecified mode preserves the live permissions.
+func (intent Intent) UnownedModeConflict(mode uint32) string {
+	if intent.Mode == 0 || mode == intent.Mode {
+		return ""
+	}
+	if mode&0o111 != intent.Mode&0o111 || intent.Owner == OwnerCoordinator {
+		return fmt.Sprintf("mode %04o differs from expected %04o", mode, intent.Mode)
+	}
+	return ""
+}
+
 func (planner *Planner) planEnsure(plan *Plan, previous Target, owned bool, intent Intent, snapshot fileSnapshot, unmodified bool) {
 	if len(intent.Content) > maxTargetBytes {
 		plan.addConflict(intent.Path, ownershipBefore(owned, previous), fmt.Sprintf("rendered target exceeds %d MiB", maxTargetBytes>>20))
@@ -314,7 +326,13 @@ func (planner *Planner) planEnsure(plan *Plan, previous Target, owned bool, inte
 		return
 	}
 
-	if !owned && intent.Owner == OwnerCoordinator && (snapshot.hash != next.OutputHash || uint32(snapshot.mode.Perm()) != next.Mode) {
+	if !owned {
+		if reason := intent.UnownedModeConflict(uint32(snapshot.mode.Perm())); reason != "" {
+			plan.addAdvisedConflict(intent.Path, OwnershipUnmanaged, reason, "move the file elsewhere and retry")
+			return
+		}
+	}
+	if !owned && intent.Owner == OwnerCoordinator && snapshot.hash != next.OutputHash {
 		plan.addAdvisedConflict(intent.Path, OwnershipUnmanaged, "ACR does not own this shared skill file", "move it out of the shared skill tree and retry")
 		return
 	}

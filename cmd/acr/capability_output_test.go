@@ -19,35 +19,7 @@ import (
 
 // Local package fixtures reproduce the 35 rules and seven skills in #529
 // without resolving releases or depending on the machine's installed agents.
-func capabilityPackage(t *testing.T, parent, name string, firstRule, rules, skills int) {
-	t.Helper()
-	dir := filepath.Join(parent, name)
-	var m strings.Builder
-	fmt.Fprintf(&m, "schemaVersion: 1\nname: jbaruch/%s\nversion: 1.0.0\nsource:\n  repository: https://github.com/jbaruch/%s\nartifacts:\n", name, name)
-	if rules > 0 {
-		m.WriteString("  rules:\n")
-	}
-	for i := 0; i < rules; i++ {
-		id := fmt.Sprintf("rule-%02d", firstRule+i)
-		fmt.Fprintf(&m, "    - id: %s\n      path: rules/%s.md\n      activation: {mode: always}\n", id, id)
-		reverify2Put(t, dir, "rules/"+id+".md", id+"\n", 0644)
-	}
-	if skills > 0 {
-		m.WriteString("  skills:\n")
-	}
-	for i := 1; i <= skills; i++ {
-		id := fmt.Sprintf("skill-%02d", i)
-		fmt.Fprintf(&m, "    - {id: %s, path: skills/%s}\n", id, id)
-		reverify2Put(t, dir, "skills/"+id+"/SKILL.md", "---\nname: "+id+"\ndescription: Demonstrate the fixture.\n---\nComplete the exercise.\n", 0644)
-	}
-	if name == "ux-hooks" {
-		m.WriteString("  hooks:\n    - {id: guard, path: hooks/guard.sh, event: pre-tool-use}\n")
-		reverify2Put(t, dir, "hooks/guard.sh", "#!/bin/sh\nexit 0\n", 0755)
-	}
-	reverify2Put(t, dir, "agent-plugin.yaml", m.String(), 0644)
-}
-
-func TestCapabilityOutput(t *testing.T) {
+func TestInstallCapabilityOutput(t *testing.T) {
 	for _, scenario := range []string{"owner", "host", "host-recovery", "init-recovery", "multiple", "occupied", "directory", "edited"} {
 		t.Run(scenario, func(t *testing.T) {
 			p := newJourneyProject(t, nil)
@@ -149,7 +121,9 @@ func TestCapabilityOutput(t *testing.T) {
 				}
 				before := p.snapshot()
 				run("occupied shared skill", "", 4, "install", "file:../ux-skills", "--non-interactive")
-				p.assertUnchanged(before, "occupied skill")
+				if after := p.snapshot(); after[skill] != before[skill] {
+					t.Fatal("install changed the unowned shared skill")
+				}
 			case "edited":
 				lock("coding-policy")
 				selectAgents("codex, antigravity")

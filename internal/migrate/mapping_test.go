@@ -7,6 +7,17 @@ import (
 	"testing"
 )
 
+func TestAllMissingMappings(t *testing.T) {
+	packages := []PackageReport{
+		{TesslIdentity: "example/beta", MappingCandidate: "github:example/beta"},
+		{TesslIdentity: "example/alpha", MappingCandidate: "github:example/alpha"},
+	}
+	got, err := ResolveMappings(packages, nil, nil)
+	if err == nil || got != nil || !strings.Contains(err.Error(), "--map example/alpha=github:example/alpha") || !strings.Contains(err.Error(), "--map example/beta=github:example/beta") {
+		t.Fatalf("unresolved packages: %v, %v", got, err)
+	}
+}
+
 func TestCliMapOverridesMappingFile(t *testing.T) {
 	t.Parallel()
 

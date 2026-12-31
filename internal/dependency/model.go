@@ -3,6 +3,7 @@ package dependency
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
@@ -111,6 +112,9 @@ type Lockfile struct {
 // UnmarshalYAML rejects a digest under an older on-disk stamp before migration
 // can normalize the version. An explicit blank or null is not an omitted key.
 func (lock *Lockfile) UnmarshalYAML(node *yaml.Node) error {
+	if node.Kind == yaml.MappingNode && len(node.Content) > 0 {
+		lock.SchemaVersion = BaselineSchemaVersion
+	}
 	type wireLock Lockfile
 	if err := node.Decode((*wireLock)(lock)); err != nil {
 		return err
@@ -317,8 +321,10 @@ const (
 
 // State is the complete dependency state for one project.
 type State struct {
-	Project Project
-	Lock    Lockfile
+	// UpgradeFrom is the on-disk project stamp when a write must repair it.
+	UpgradeFrom int `json:"-"`
+	Project     Project
+	Lock        Lockfile
 }
 
 type stateFileWriter func(*os.Root, string, []byte, os.FileMode) (bool, error)
@@ -409,15 +415,35 @@ func LoadState(root string) (State, error) {
 // ErrMissingProjectWithLock identifies a lost declaration file beside a surviving lock.
 var ErrMissingProjectWithLock = errors.New("agents.yaml is missing beside .agents/registry.lock; restore agents.yaml from version control or backup")
 
+// missingProjectError refuses before any write. The project path names the
+// Git restore when HEAD still holds agents.yaml.
+func missingProjectError(project string) error {
+	next, args := "Restore %s from backup.", []any{ProjectFilename}
+	if _, err := realize.RunInspectionGit(context.Background(), project, "git show", "show", "HEAD:./"+ProjectFilename); err == nil {
+		next, args = "To restore it, run\n%s", []any{cli.GitCommand(project, "restore", "--source=HEAD", "--", ProjectFilename)}
+	}
+	return cli.Error{Code: cli.CodeProjectStateConflict, ExitCode: cli.ExitOperational, Actionable: true, Cause: ErrMissingProjectWithLock}.
+		WithMessage("%s is missing beside %s. Nothing was written.\n"+next, append([]any{ProjectFilename, LockFilename}, args...)...)
+}
+
 // LoadStateFiles returns decoded state and the exact before-images it decoded.
 // Callers attach desired bytes while retaining these transaction preconditions.
 func LoadStateFiles(root string) (State, []realize.StateFile, error) {
+	return loadCheckoutStateFiles(root, false)
+}
+
+// LoadStateForEdit plans known project upgrades against the original before-images.
+func LoadStateForEdit(root string) (State, []realize.StateFile, error) {
+	return loadCheckoutStateFiles(root, true)
+}
+
+func loadCheckoutStateFiles(root string, edit bool) (State, []realize.StateFile, error) {
 	projectRoot, err := openStateRoot(root)
 	if err != nil {
 		return State{}, nil, err
 	}
 	defer projectRoot.Close()
-	return LoadRootStateFiles(projectRoot)
+	return loadRootStateFiles(projectRoot, true, nil, edit)
 }
 
 func openStateRoot(root string) (*os.Root, error) {
@@ -436,16 +462,89 @@ func LoadProject(root string) (Project, error) {
 		return Project{}, err
 	}
 	defer projectRoot.Close()
-	state, _, err := loadRootStateFiles(projectRoot, false)
+	state, _, err := loadRootStateFiles(projectRoot, false, nil, false)
 	return state.Project, err
+}
+
+// MissingProjectLock detects a configured checkout before reading or changing its state.
+func MissingProjectLock(root *os.Root) bool {
+	if _, err := root.Lstat(LockFilename); !errors.Is(err, os.ErrNotExist) {
+		return false
+	}
+	_, err := root.Stat(ProjectFilename)
+	return err == nil
+}
+
+// CheckMissingProjectLock lets a pending rollback restore the lock or declarations first.
+func CheckMissingProjectLock(root *os.Root, platform string) error {
+	if !MissingProjectLock(root) {
+		return nil
+	}
+	images, _, err := realize.RootRecoveryBeforeImages(root, ProjectFilename, LockFilename)
+	if err != nil || len(images) != 0 {
+		return err
+	}
+	// Report a declaration the command cannot read before the lock it lacks.
+	state, _, err := LoadRootStateFiles(root)
+	if err != nil {
+		return err
+	}
+	// A layout this host can never run gets the platform refusal, not a
+	// recovery for a lock it could not use anyway.
+	if err := CheckWindowsProjectState(state); err != nil {
+		return err
+	}
+	return MissingLockError(root.Name(), platform)
+}
+
+// MissingLockError gives the recovery command for a configured checkout.
+func MissingLockError(project, platform string) *cli.Error {
+	failure := cli.Error{Code: "realization_failed", ExitCode: cli.ExitOperational, Actionable: true}
+	if platform == "windows" {
+		return failure.WithMessage("%s is missing. Restore it from a backup or rebuild it on a supported Unix host.", LockFilename)
+	}
+	state, _, err := LoadStateForEdit(project)
+	if err != nil {
+		return failure.WithMessage("%s is missing. Restore it from a backup. ACR could not read the declared packages: %v", LockFilename, err)
+	}
+	commands := state.Project.SchemaUpgradeCommands(project)
+	failure.Message = LockFilename + " is missing. Restore it from a backup if you have one. Otherwise, to resolve the declared packages (latest may select newer versions), run\n" + strings.Join(commands, "\n")
+	return &failure
 }
 
 // LoadRootStateFiles reads state and its before-images from the selected checkout.
 func LoadRootStateFiles(projectRoot *os.Root) (State, []realize.StateFile, error) {
-	return loadRootStateFiles(projectRoot, true)
+	return loadRootStateFiles(projectRoot, true, nil, false)
 }
 
-func loadRootStateFiles(projectRoot *os.Root, includeLock bool) (State, []realize.StateFile, error) {
+// LoadRootStateForEdit is LoadStateForEdit bound to an open checkout.
+func LoadRootStateForEdit(projectRoot *os.Root) (State, []realize.StateFile, error) {
+	return loadRootStateFiles(projectRoot, true, nil, true)
+}
+
+// LockMatchesRollbackProject reports whether a verified agents.yaml before-image
+// and the live lock still form a usable pair in an interrupted state write.
+func LockMatchesRollbackProject(root *os.Root) bool {
+	images, _, err := realize.RootRecoveryBeforeImages(root, ProjectFilename)
+	if err != nil || images[ProjectFilename] == nil {
+		return false
+	}
+	_, files, err := loadRootStateFiles(root, true, images[ProjectFilename], false)
+	return err == nil && files[1].BeforeExists
+}
+
+// LockImageFits reports whether contents decode as a lock that agrees with
+// project, pins source and records generated files, so restoring it would let
+// that source be removed.
+func LockImageFits(project Project, contents []byte, source string) bool {
+	lock := Lockfile{}
+	if yaml.Unmarshal(contents, &lock) != nil || migrateState(&project, &lock) != nil || validateState(project, lock) != nil {
+		return false
+	}
+	return lock.Realization != nil && slices.ContainsFunc(lock.Dependencies, func(locked LockedDependency) bool { return locked.Source == source })
+}
+
+func loadRootStateFiles(projectRoot *os.Root, includeLock bool, projectImage []byte, edit bool) (State, []realize.StateFile, error) {
 	project := Project{SchemaVersion: BaselineSchemaVersion}
 	lock := Lockfile{SchemaVersion: BaselineSchemaVersion}
 	var files []realize.StateFile
@@ -465,8 +564,19 @@ func loadRootStateFiles(projectRoot *os.Root, includeLock bool) (State, []realiz
 				return State{}, nil, fmt.Errorf("load %s: %w", LockFilename, err)
 			}
 		}
-		before, err := snapshotFile(projectRoot, item.path)
+		var before fileSnapshot
+		var err error
+		if item.path == ProjectFilename && projectImage != nil {
+			before = fileSnapshot{exists: true, contents: projectImage}
+		} else {
+			before, err = snapshotFile(projectRoot, item.path)
+		}
 		if err == nil && before.exists {
+			if item.path == LockFilename {
+				// YAML skips the decoder for null and absent documents. Only a
+				// decoded lock mapping may supply the legacy default version.
+				lock.SchemaVersion = 0
+			}
 			err = yaml.Unmarshal(before.contents, item.target)
 			if err != nil {
 				if item.path == ProjectFilename {
@@ -482,21 +592,44 @@ func loadRootStateFiles(projectRoot *os.Root, includeLock bool) (State, []realiz
 		files = append(files, realize.StateFile{Path: item.path, BeforeExists: before.exists,
 			BeforeContent: before.contents, BeforeMode: uint32(before.mode.Perm())})
 	}
-	// Validate the persisted stamps before migration grades the in-memory state.
-	if err := validateProjectState(projectRoot.Name(), project, lock); err != nil {
-		if !files[0].BeforeExists && len(lock.Dependencies) != 0 {
-			return State{}, nil, ErrMissingProjectWithLock
-		}
-		return State{}, nil, cli.BindProject(err, projectRoot.Name())
-	}
-	if required, agentID := requiredAdapterSchema(project.Agents); project.SchemaVersion < required {
-		return State{}, nil, diagnostic.WithAdvice(fmt.Errorf("%s selects %s under schemaVersion %d", ProjectFilename, agentID, project.SchemaVersion), fmt.Sprintf("set schemaVersion %d in %s", required, ProjectFilename))
-	}
-	if err := migrateState(&project, &lock); err != nil {
+	// Plan the edit in memory. Keep the original bytes for the checked write.
+	if err := checkSchemaVersion(ProjectFilename, project.SchemaVersion, copilotSchemaVersion); err != nil {
 		return State{}, nil, err
 	}
+	var upgradeFrom int
+	declared, feature := requiredProjectSchema(project)
+	required := projectSchemaFloor(project, declared)
+	// A plain v1 file already receives the baseline upgrade on its next write.
+	if project.SchemaVersion < required && (required > BaselineSchemaVersion || feature != "") {
+		upgradeFrom = project.SchemaVersion
+		if edit {
+			project.SchemaVersion = required
+		}
+	}
+	failure := func(err error) error {
+		if upgradeFrom != 0 && !edit {
+			err = diagnostic.WithAdvice(err, fmt.Sprintf("upgrade agents.yaml to schemaVersion %d with", required))
+			for _, command := range project.SchemaUpgradeCommands(projectRoot.Name()) {
+				err = diagnostic.WithAdvice(err, command)
+			}
+			return err
+		}
+		return err
+	}
+	if err := validateProjectState(projectRoot.Name(), project, lock); err != nil {
+		if !files[0].BeforeExists && len(lock.Dependencies) != 0 {
+			return State{}, nil, missingProjectError(projectRoot.Name())
+		}
+		return State{}, nil, failure(err)
+	}
+	if required, agentID := requiredAdapterSchema(project.Agents); project.SchemaVersion < required {
+		return State{}, nil, failure(diagnostic.WithAdvice(fmt.Errorf("%s selects %s under schemaVersion %d", ProjectFilename, agentID, project.SchemaVersion), fmt.Sprintf("set schemaVersion %d in %s", required, ProjectFilename)))
+	}
+	if err := migrateState(&project, &lock); err != nil {
+		return State{}, nil, failure(err)
+	}
 	sortState(&project, &lock)
-	return State{Project: project, Lock: lock}, files, nil
+	return State{Project: project, Lock: lock, UpgradeFrom: upgradeFrom}, files, nil
 }
 
 // WriteState writes stable YAML for both requested and locked dependency state.

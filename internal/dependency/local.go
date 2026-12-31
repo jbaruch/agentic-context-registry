@@ -29,18 +29,27 @@ type LocalSourceError struct {
 func (err *LocalSourceError) Error() string { return err.Code + ": " + err.Err.Error() }
 func (err *LocalSourceError) Unwrap() error { return err.Err }
 
+// NeedsAuthorization reports whether granting the directory can repair this refusal.
+func (err *LocalSourceError) NeedsAuthorization() bool {
+	return err.Code == cli.CodeLocalSourceUnauthorized && !err.storeUnavailable
+}
+
 // LocalCLIError preserves local refusal codes across application boundaries.
 func LocalCLIError(err error) *cli.Error {
 	var local *LocalSourceError
 	if !errors.As(err, &local) {
 		return nil
 	}
-	return &cli.Error{ExitCode: cli.ExitOperational, Code: local.Code, Message: diagnostic.Escape(err.Error()), Cause: err}
+	return &cli.Error{ExitCode: cli.ExitOperational, Code: local.Code, Message: diagnostic.Escape(err.Error()), Actionable: true, Cause: err}
 }
 
 func localNameMismatch(declaration Declaration, source string) error {
 	return &LocalSourceError{Code: cli.CodeLocalSourceChanged, Err: diagnostic.WithAdvice(fmt.Errorf("%s at %q: manifest identifies %s", declaration.Source, declaration.Path, source), "Restore the original package name or remove the old declaration before installing the renamed package")}
 }
+
+// ErrLocalContentChanged is the cause of a local directory whose content no
+// longer matches the lock, as opposed to one whose manifest is unusable.
+var ErrLocalContentChanged = errors.New("source content no longer matches the lock")
 
 func localError(project, code string, declaration Declaration, err error) error {
 	local := &LocalSourceError{Code: code, path: declaration.Path, Err: fmt.Errorf("%s at %q: %w", declaration.Source, declaration.Path, err)}
@@ -285,7 +294,7 @@ func materializeLocal(ctx context.Context, project string, locked LockedDependen
 		return MaterializedPackage{}, nil, diagnostic.WithAdvice(broken, "Nothing was written. Fix the local package first")
 	}
 	if !locked.matchesLocalContent(actual) {
-		return MaterializedPackage{}, nil, errors.Join(localError(project, cli.CodeLocalSourceChanged, declaration, errors.New("source content no longer matches the lock")), cleanup())
+		return MaterializedPackage{}, nil, errors.Join(localError(project, cli.CodeLocalSourceChanged, declaration, ErrLocalContentChanged), cleanup())
 	}
 	return pkg, cleanup, nil
 }
@@ -323,6 +332,7 @@ func (service *Service) installLocal(ctx context.Context, project, localPath str
 		return result, &packageRepair{diagnostic.WithAdvice(err, "Nothing was written. Fix the local package first")}
 	}
 	locked.Path = localPath
+	invocation.Source = locked.Source
 	if snapshot, ok := ctx.Value(localInstallSnapshotKey{}).(*localInstallSnapshot); ok {
 		*snapshot = localInstallSnapshot{root: root, locked: locked, pkg: pkg, cleanup: cleanup}
 		cleanup = func() error { return nil } // The command owns this snapshot.
@@ -345,7 +355,7 @@ func (service *Service) installLocal(ctx context.Context, project, localPath str
 	var beforeFiles []realize.StateFile
 	var state State
 	plan := func() error {
-		state, beforeFiles, err = LoadRootStateFiles(opened)
+		state, beforeFiles, err = LoadRootStateForEdit(opened)
 		if err != nil {
 			return err
 		}
@@ -393,7 +403,7 @@ func (service *Service) installLocal(ctx context.Context, project, localPath str
 		if err := service.checkInstall(ctx, opened, &state, beforeFiles[0].BeforeContent, invocation); err != nil {
 			return err
 		}
-		result = ChangeResult{Changed: !reflect.DeepEqual(before, state), Dependencies: state.Lock.Dependencies, proposed: &state}
+		result = ChangeResult{Changed: state.UpgradeFrom != 0 || !reflect.DeepEqual(before, state), Dependencies: state.Lock.Dependencies, proposed: &state}
 		return nil
 	}
 	if dryRun {
@@ -417,7 +427,11 @@ func (service *Service) installLocal(ctx context.Context, project, localPath str
 	}
 	apply := func() error {
 		if setup == nil {
-			if _, err := realize.RecoverRootTransactions(ctx, opened); err != nil {
+			rolledBack, err := realize.RecoverRootTransactions(ctx, opened)
+			if rolledBack {
+				cli.ReportNotice(ctx, cli.Notice{Code: "transaction_rolled_back", Message: "Rolled back the interrupted transaction."})
+			}
+			if err != nil {
 				return err
 			}
 		}

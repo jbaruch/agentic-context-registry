@@ -50,6 +50,19 @@ func tesslDrift(lock LockedDependency) error {
 	return diagnostic.WithAdvice(fmt.Errorf("same-version Tessl content drift for %s@%s", lock.Source, lock.PackageVersion), "ACR kept the existing pin. Restore the original publication or install a different exact version")
 }
 
+// MissingTesslPins lists declarations that require an explicit install to
+// establish a reviewed content pin.
+func MissingTesslPins(project Project) []string {
+	var pins []string
+	for _, d := range project.Dependencies {
+		if !strings.HasPrefix(d.Source, "tessl:") || d.Requested == "latest" && project.Freshness == string(cli.FreshnessInstall) {
+			continue
+		}
+		pins = append(pins, d.Source+"@"+d.Requested)
+	}
+	return pins
+}
+
 // TesslPinRequiredError reports that reconciliation had no reviewed snapshot
 // to replay and lacked an explicit operation to establish one.
 type TesslPinRequiredError struct {

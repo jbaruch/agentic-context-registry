@@ -126,7 +126,7 @@ const (
 // rendered result.
 type Intent struct {
 	// RecoverGenerated authorizes replacing an unrecorded generated target
-	// whose namespace or complete managed content proves ownership.
+	// whose recorded bytes or complete managed content prove ownership.
 	RecoverGenerated bool
 	Action           IntentAction
 	Path             string
@@ -179,6 +179,11 @@ type Operation struct {
 
 	// Set only on the writer's copy when a later cleanup may compensate it.
 	installedGeneration *fileGeneration
+}
+
+// UnchangedFile identifies ownership changes that leave both bytes and permissions intact.
+func (operation Operation) UnchangedFile() bool {
+	return operation.beforeExists && operation.BeforeHash == operation.AfterHash && operation.beforeMode == operation.Mode
 }
 
 // DeletesFile distinguishes a removal of the path from relinquishing its ownership.
@@ -319,7 +324,11 @@ func (err *ChangesError) message(human bool) string {
 	for _, operation := range err.Plan.Operations {
 		if operation.Kind != OperationPreserve {
 			changes++
-			paths = append(paths, operation.Path)
+			name := operation.Path
+			if human {
+				name = operation.changeLabel() + diagnostic.Escape(name)
+			}
+			paths = append(paths, name)
 		}
 	}
 	message := fmt.Sprintf("realization has %d unapplied change(s)", changes)
@@ -340,15 +349,26 @@ func (err *ChangesError) message(human bool) string {
 		suffix += " and the ownership ledger"
 	}
 	if human {
-		for i, path := range named {
-			named[i] = diagnostic.Escape(path)
-		}
 		if suffix != "" {
 			suffix = "\n" + strings.TrimPrefix(suffix, " and ")
 		}
 		return message + ":\n" + strings.Join(named, "\n") + suffix
 	}
 	return message + " for " + strings.Join(named, ", ") + suffix
+}
+
+func (operation Operation) changeLabel() string {
+	if operation.stateFile || operation.GitExclusion {
+		return ""
+	}
+	switch operation.Kind {
+	case OperationCreate:
+		return "Missing generated file: "
+	case OperationUpdate, OperationMerge:
+		return "File needs updating: "
+	default:
+		return ""
+	}
 }
 
 // DecodeLedger validates the realization value decoded from registry.lock.

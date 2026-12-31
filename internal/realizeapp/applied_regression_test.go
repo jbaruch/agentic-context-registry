@@ -656,8 +656,37 @@ exec "$ACR_TEST_REAL_GIT" "$@"
 	}
 }
 
+func refusalText(t *testing.T, err error) string {
+	t.Helper()
+	var refusal *cli.Error
+	if !errors.As(err, &refusal) {
+		t.Fatalf("want a CLI refusal, got %v", err)
+	}
+	return refusal.TextMessage
+}
+
+// Empty directories may remain; no package file may.
+func assertNoSkillFiles(t *testing.T, project string, dirs ...string) {
+	t.Helper()
+	for _, dir := range dirs {
+		err := filepath.WalkDir(filepath.Join(project, dir), func(path string, entry os.DirEntry, err error) error {
+			if err != nil || entry.IsDir() {
+				return err
+			}
+			return errors.New(path + " survived the uninstall")
+		})
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestAppliedReceiptDoesNotExpandUninstallCoverage(t *testing.T) {
 	a, _, serviceA := sharedSkillFixture(t, []string{"cursor"}, false, firstSource)
+	a, err := filepath.EvalSymlinks(a)
+	if err != nil {
+		t.Fatal(err)
+	}
 	b, _, serviceB := sharedSkillFixture(t, []string{"codex"}, true, firstSource)
 	for project, service := range map[string]*Service{a: serviceA, b: serviceB} {
 		state, err := dependency.LoadState(project)
@@ -676,36 +705,99 @@ func TestAppliedReceiptDoesNotExpandUninstallCoverage(t *testing.T) {
 		writeFixture(t, filepath.Join(a, path), readFile(t, filepath.Join(b, path)), 0o644)
 	}
 	before := hashProjectTree(t, a)
-	result, err := serviceB.Uninstall(context.Background(), a, firstSource, false)
+	_, err = serviceB.Uninstall(context.Background(), a, firstSource, false)
+	if err == nil || !strings.Contains(err.Error(), ".cursor/skills/") {
+		t.Fatalf("uninstall failed to report the receipt-only Cursor outputs: %v", err)
+	}
+	if strings.Contains(err.Error(), "Restore the original lock") || !strings.Contains(err.Error(), "earlier selection") || !strings.Contains(err.Error(), "Registered hooks can still run.") {
+		t.Fatalf("an intact lock must not be told to restore a backup: %v", err)
+	}
+	command := cli.ProjectCommand(a, "acr", "init", "--agent", "codex", "--agent", "cursor", "--non-interactive") + " && " + cli.ProjectCommand(a, "acr", "install")
+	if text := refusalText(t, err); !strings.Contains(text, "Registered hooks can still run.\nThey are for cursor, which agents.yaml no longer selects. To remove them, select it again and reinstall, then run the command again:\n"+command) || !strings.HasSuffix(text, "\n"+command) {
+		t.Fatalf("refusal must name the earlier agent and the reinstall command %q: %q", command, refusalText(t, err))
+	}
+	if !reflect.DeepEqual(before, hashProjectTree(t, a)) {
+		t.Fatal("refused uninstall changed the project")
+	}
+	// Follow the printed command: select both agents, reinstall, uninstall again.
+	state, err := dependency.LoadState(a)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(result.Agents, []string{"codex"}) {
-		t.Fatalf("receipt-only Cursor expanded uninstall coverage: %v", result.Agents)
+	state.Project.Agents = []string{"codex", "cursor"}
+	if err := dependency.WriteState(a, state); err != nil {
+		t.Fatal(err)
 	}
-	for _, op := range result.Plan.Operations {
-		if strings.HasPrefix(op.Path, ".cursor/") {
-			t.Fatalf("receipt-only Cursor output was planned: %#v", op)
+	if _, err := serviceB.Run(context.Background(), a, nil, realize.ModeApply); err != nil {
+		t.Fatalf("printed reinstall failed: %v", err)
+	}
+	if _, err := serviceB.Uninstall(context.Background(), a, firstSource, false); err != nil {
+		t.Fatalf("uninstall after the printed reinstall failed: %v", err)
+	}
+	assertNoSkillFiles(t, a, ".cursor/skills", ".agents/skills", ".codex/skills")
+}
+
+// A teammate uninstalled one package and this checkout pulled their lock while
+// the package's files were still here.
+func TestAppliedReceiptNamesUndeclaredPackageUninstall(t *testing.T) {
+	project, _, service := sharedSkillFixture(t, []string{"claude-code", "codex"}, false, firstSource, secondSource)
+	project, err := filepath.EvalSymlinks(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	state, err := dependency.LoadState(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.Project.Freshness = "none"
+	if err := dependency.WriteState(project, state); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.Run(ctx, project, nil, realize.ModeApply); err != nil {
+		t.Fatal(err)
+	}
+	snapshot := func() map[string][]byte {
+		return map[string][]byte{
+			dependency.ProjectFilename: readFile(t, filepath.Join(project, dependency.ProjectFilename)),
+			dependency.LockFilename:    readFile(t, filepath.Join(project, dependency.LockFilename)),
 		}
 	}
-	after := hashProjectTree(t, a)
-	cursorFiles := 0
-	for path, fingerprint := range before {
-		if strings.HasPrefix(path, ".cursor/") {
-			cursorFiles++
-			if after[path] != fingerprint {
-				t.Fatalf("uninstall changed receipt-only Cursor file %s", path)
-			}
+	restore := func(files map[string][]byte) {
+		for path, content := range files {
+			writeFixture(t, filepath.Join(project, path), content, 0o644)
 		}
 	}
-	if cursorFiles != 3 {
-		t.Fatalf("fixture Cursor files = %d, want 3", cursorFiles)
+	earlier := snapshot()
+	if _, err := service.Uninstall(ctx, project, firstSource, false); err != nil {
+		t.Fatal(err)
 	}
-	for _, target := range readApplied(t, a).Targets {
-		if strings.HasPrefix(target.Path, ".cursor/") {
-			t.Fatal("successful realization retained ineligible Cursor evidence")
-		}
+	pulled := snapshot()
+	restore(earlier)
+	if _, err := service.Run(ctx, project, nil, realize.ModeApply); err != nil {
+		t.Fatal(err)
 	}
+	restore(pulled)
+	before := hashProjectTree(t, project)
+	_, err = service.Uninstall(ctx, project, secondSource, false)
+	command := cli.ProjectCommand(project, "acr", "uninstall", firstSource)
+	if text := refusalText(t, err); !strings.Contains(text, "Registered hooks can still run.\nThey come from "+firstSource+", and this lock no longer delivers them, so ACR cannot remove them.") ||
+		!strings.Contains(text, "\n"+command+"\n") || strings.Contains(text, "Move them") {
+		t.Fatalf("refusal must name the undeclared package and %q: %v", command, err)
+	}
+	if !reflect.DeepEqual(before, hashProjectTree(t, project)) {
+		t.Fatal("refused uninstall changed the project")
+	}
+	// Follow the printed steps: earlier files, uninstall, current files, retry.
+	restore(earlier)
+	if _, err := service.Uninstall(ctx, project, firstSource, false); err != nil {
+		t.Fatalf("printed uninstall failed: %v", err)
+	}
+	restore(pulled)
+	if _, err := service.Uninstall(ctx, project, secondSource, false); err != nil {
+		t.Fatalf("rerun after the printed steps failed: %v", err)
+	}
+	assertNoSkillFiles(t, project, ".claude/skills", ".codex/skills", ".agents/skills")
 }
 
 func TestAppliedReceiptCompilerUsesPriorEntryHashes(t *testing.T) {

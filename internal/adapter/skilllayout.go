@@ -2,6 +2,7 @@ package adapter
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -321,6 +322,9 @@ func (layout SkillLayout) Notices(projectDirectory string) []Notice {
 		copies := "Extra copies may be visible."
 		if len(extra) != 0 {
 			copies = strings.Join(extra, " and ") + " may show each skill twice."
+		}
+		if _, ok := errors.AsType[missingSQLiteError](err); ok {
+			copies += " After installing sqlite3, run " + cli.ProjectCommand(projectDirectory, "acr", "realize") + "."
 		}
 		notices = append(notices, Notice{Code: CodeSkillLayout, Message: fmt.Sprintf("%s skill settings could not be determined (%s). Using %s so package skills remain available. %s", name, err, tree, copies)})
 	}

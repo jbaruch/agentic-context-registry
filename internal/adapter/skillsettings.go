@@ -110,7 +110,7 @@ func cursorThirdPartySkills(ctx context.Context) (bool, error) {
 FROM ItemTable WHERE key = 'cursor/thirdPartyExtensibilityEnabled'; COMMIT`
 	out, err := exec.CommandContext(ctx, "sqlite3", "-batch", "-readonly", "-init", os.DevNull, "-cmd", ".timeout 2000", db, query).Output()
 	if errors.Is(err, exec.ErrNotFound) {
-		return false, fmt.Errorf("install sqlite3 to read %s", db)
+		return false, missingSQLiteError(db)
 	}
 	if err != nil {
 		return false, fmt.Errorf("read %s with sqlite3: %w", db, err)
@@ -275,3 +275,8 @@ func regularSettingsFile(path string) (bool, error) {
 	}
 	return true, nil
 }
+
+// missingSQLiteError names the database the missing sqlite3 would read.
+type missingSQLiteError string
+
+func (db missingSQLiteError) Error() string { return "install sqlite3 to read " + string(db) }

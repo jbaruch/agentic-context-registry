@@ -1080,3 +1080,138 @@ func canonicalJourneyTarget(t *testing.T, filename string) string {
 	}
 	return canonical
 }
+
+func TestHookFileRecovery(t *testing.T) {
+	t.Run("several blocked files", func(t *testing.T) {
+		for _, kind := range []string{"directory", "malformed"} {
+			p := newGitJourneyProject(t)
+			parent := t.TempDir()
+			capabilityPackage(t, parent, "ux-hooks", 1, 1, 0)
+			blocked := []string{".agent/hooks.json", ".claude/settings.json", ".codex/config.toml", ".cursor/hooks.json", ".grok/hooks/acr.json"}
+			for _, name := range blocked {
+				if kind == "directory" {
+					if err := os.MkdirAll(p.path(name), 0755); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					reverify2Put(t, p.root, name, "{", 0644)
+				}
+			}
+			args := []string{"install", filepath.Join(parent, "ux-hooks"), "--non-interactive", "--freshness", "none"}
+			for _, agent := range []string{"antigravity", "claude-code", "codex", "cursor", "grok"} {
+				args = append(args, "--agent", agent)
+			}
+			out := p.run(4, args...).output()
+			for _, name := range blocked {
+				if !strings.Contains(out, "- "+name+": ") {
+					t.Fatalf("%s: one refusal must list %s: %s", kind, name, out)
+				}
+			}
+		}
+	})
+	for _, tc := range []struct{ agent, path string }{
+		{"antigravity", ".agent/hooks.json"}, {"antigravity", ".agents/hooks.json"},
+		{"claude-code", ".claude/settings.json"}, {"codex", ".codex/config.toml"},
+		{"cursor", ".cursor/hooks.json"}, {"grok", ".grok/hooks/acr.json"}, {"copilot", ".github/hooks/acr.json"},
+	} {
+		for _, stage := range []string{"install", "realize", "freshness"} {
+			for _, kind := range []string{"directory", "symlink", "malformed"} {
+				t.Run(tc.path+"/"+stage+"/"+kind, func(t *testing.T) {
+					p := newGitJourneyProject(t)
+					parent := t.TempDir()
+					capabilityPackage(t, parent, "ux-hooks", 1, 1, 0)
+					pkg := filepath.Join(parent, "ux-hooks")
+					install := []string{"install", pkg, "--agent", tc.agent, "--non-interactive", "--freshness", "none"}
+					if tc.agent == "antigravity" {
+						install = append(install, "--agent", "codex")
+					}
+					path := p.path(tc.path)
+					args := install
+					if stage != "install" {
+						if tc.path == ".agents/hooks.json" && stage == "realize" {
+							install = append(install, "--lock-only")
+						}
+						if tc.agent == "claude-code" {
+							reverify2Put(t, p.root, tc.path, `{"env":{"KEEP":"yes"}}`, 0644)
+						}
+						p.run(0, install...)
+						if tc.path != ".agents/hooks.json" {
+							if err := os.Remove(path); err != nil {
+								t.Fatal(err)
+							}
+						}
+						args = []string{"realize"}
+						if tc.path == ".agents/hooks.json" {
+							args = append(args, "--agent", "antigravity", "--agent", "codex")
+						}
+						if stage == "freshness" {
+							reverify2Put(t, pkg, "rules/rule-01.md", "Edited locally\n", 0644)
+							args = []string{"freshness", "run", "--policy", "install"}
+						}
+					}
+					if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+						t.Fatal(err)
+					}
+					reason := kind
+					switch kind {
+					case "directory":
+						if err := os.Mkdir(path, 0755); err != nil {
+							t.Fatal(err)
+						}
+					case "symlink":
+						if err := os.Symlink(pkg, path); err != nil {
+							t.Fatal(err)
+						}
+					case "malformed":
+						reverify2Put(t, p.root, tc.path, "{", 0644)
+						reason = "JSON"
+						if tc.agent == "codex" {
+							reason = "TOML"
+						}
+					}
+					out := p.run(4, args...).output()
+					_, retry, found := strings.Cut(out, "Move the listed files elsewhere, then run\n")
+					cmd, _, _ := strings.Cut(retry, "\n")
+					if !found || cmd != cli.ProjectCommand(p.root, "acr", "install") || !strings.Contains(out, tc.path+": ") || !strings.Contains(out, reason) || strings.Count(out, "\nacr install ") != 1 || strings.Contains(out, "acr realize --") || strings.Contains(out, "--dry-run") {
+						t.Fatal(out)
+					}
+					if err := os.Rename(path, p.path("saved")); err != nil {
+						t.Fatal(err)
+					}
+					pasteRecovery(t, parent, cmd)
+					if data, err := os.ReadFile(p.path(strings.Replace(tc.path, ".agents/hooks.json", ".agent/hooks.json", 1))); err != nil || !strings.Contains(string(data), "guard") {
+						t.Fatalf("hook missing after retry: %s, %v", data, err)
+					}
+				})
+			}
+		}
+	}
+}
+
+func capabilityPackage(t *testing.T, parent, name string, firstRule, rules, skills int) {
+	t.Helper()
+	dir := filepath.Join(parent, name)
+	var m strings.Builder
+	fmt.Fprintf(&m, "schemaVersion: 1\nname: jbaruch/%s\nversion: 1.0.0\nsource:\n  repository: https://github.com/jbaruch/%s\nartifacts:\n", name, name)
+	if rules > 0 {
+		m.WriteString("  rules:\n")
+	}
+	for i := 0; i < rules; i++ {
+		id := fmt.Sprintf("rule-%02d", firstRule+i)
+		fmt.Fprintf(&m, "    - id: %s\n      path: rules/%s.md\n      activation: {mode: always}\n", id, id)
+		reverify2Put(t, dir, "rules/"+id+".md", id+"\n", 0644)
+	}
+	if skills > 0 {
+		m.WriteString("  skills:\n")
+	}
+	for i := 1; i <= skills; i++ {
+		id := fmt.Sprintf("skill-%02d", i)
+		fmt.Fprintf(&m, "    - {id: %s, path: skills/%s}\n", id, id)
+		reverify2Put(t, dir, "skills/"+id+"/SKILL.md", "---\nname: "+id+"\ndescription: Demonstrate the fixture.\n---\nComplete the exercise.\n", 0644)
+	}
+	if name == "ux-hooks" {
+		m.WriteString("  hooks:\n    - {id: guard, path: hooks/guard.sh, event: pre-tool-use}\n")
+		reverify2Put(t, dir, "hooks/guard.sh", "#!/bin/sh\nexit 0\n", 0755)
+	}
+	reverify2Put(t, dir, "agent-plugin.yaml", m.String(), 0644)
+}

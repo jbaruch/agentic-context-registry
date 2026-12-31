@@ -17,7 +17,14 @@ import (
 )
 
 type selectionChoiceKey struct{}
+type installCompilerKey struct{}
 type refusalOnlyKey struct{}
+
+func projectCompiler(ctx context.Context) *preserve.Compiler {
+	invocation, _ := ctx.Value(installCompilerKey{}).(cli.Invocation)
+	return &preserve.Compiler{CompareUnowned: invocation.Command != "", RebuildMissingConfig: invocation.Command == cli.CommandInstall}
+}
+
 type initMigrationKey struct{}
 
 type initMigration struct {
@@ -38,6 +45,16 @@ func WithSelectionChoice(ctx context.Context, ask SelectionChoice) context.Conte
 	return context.WithValue(ctx, selectionChoiceKey{}, ask)
 }
 
+// preflightError reports a capability refusal. The preflight runs before the
+// command saves anything, so blocked files can say nothing was written unless
+// an interrupted transaction was rolled back first.
+func preflightError(ctx context.Context, err error, command cli.Command, root string) error {
+	if files, ok := errors.AsType[adapter.BlockedOutputs](err); ok && !cli.NoticeReported(ctx, "transaction_rolled_back") {
+		return blockedFailure(files, "Nothing was written.", cli.ProjectCommand(cli.RecoveryProject(ctx, root), "acr", "install"))
+	}
+	return realizationError(ctx, err, cli.Invocation{Command: command, ProjectDirectory: root})
+}
+
 // WithRefusalOnly reports a refusal without asking for or searching
 // alternative selections, for callers that only need to know whether one fits.
 func WithRefusalOnly(ctx context.Context) context.Context {
@@ -53,15 +70,20 @@ func checkProjectCapabilities(ctx context.Context, root *os.Root, project *depen
 	}
 	needsSkills := skills > 0 && slices.Contains(project.Agents, "antigravity")
 	layout, refused, err := fittingSelection(ctx, root, project, packages, originalSharing, skills > 0, len(packages) != 0 && (command == cli.CommandInit || command == cli.CommandUpdate || needsSkills))
+	// Install reports live blockers after saving the dependencies needed by the retry.
+	install, _ := ctx.Value(installCompilerKey{}).(cli.Invocation)
+	if _, blocked := errors.AsType[adapter.BlockedOutputs](err); blocked && command == cli.CommandInstall && !install.LockOnly && (install.Source != "" || install.LocalPath != "") {
+		err = nil
+	}
 	if err != nil {
-		return realizationError(ctx, err, cli.Invocation{Command: command, ProjectDirectory: root.Name()})
+		return preflightError(ctx, err, command, root.Name())
 	}
 	if len(refused.Combinations) > 0 {
 		var options []SelectionOption
 		if ctx.Value(refusalOnlyKey{}) == nil {
 			options, err = selectionOptions(ctx, root, *project, packages, refused, originalSharing, command)
 			if err != nil {
-				return realizationError(ctx, err, cli.Invocation{Command: command, ProjectDirectory: root.Name()})
+				return preflightError(ctx, err, command, root.Name())
 			}
 		}
 		if ask, _ := ctx.Value(selectionChoiceKey{}).(SelectionChoice); ask != nil && len(options) > 0 {
@@ -99,8 +121,8 @@ func checkProjectCapabilities(ctx context.Context, root *os.Root, project *depen
 	}
 	if project.SharedSkills {
 		project.SchemaVersion = max(project.SchemaVersion, dependency.SharedSkillsSchemaVersion)
-		if skills > 0 && (!originalSharing || command == cli.CommandInstall) {
-			if err := checkNewSharedTrees(root, packages, originalSharing); err != nil {
+		if skills > 0 && !originalSharing && command != cli.CommandInstall {
+			if err := checkNewSharedTrees(root, packages); err != nil {
 				return err
 			}
 		}
@@ -187,8 +209,8 @@ func validSelection(ctx context.Context, root *os.Root, project *dependency.Proj
 	if err == nil && len(check.Combinations) == 0 && skills && slices.Contains(project.Agents, "grok") {
 		err, grok = planGrokSkills(slices.Clone(packages), layout), true
 	}
-	if err == nil && len(check.Combinations) == 0 && project.SharedSkills && skills && (!sharing || command == cli.CommandInstall) {
-		err, grok = checkNewSharedTrees(root, packages, sharing), false
+	if err == nil && len(check.Combinations) == 0 && project.SharedSkills && skills && !sharing && command != cli.CommandInstall {
+		err, grok = checkNewSharedTrees(root, packages), false
 	}
 	var render *selectionRenderError
 	if errors.As(err, &render) && ctx.Err() == nil {
@@ -309,10 +331,8 @@ func selectionRefusal(ctx context.Context, root *os.Root, project dependency.Pro
 			refused.Combinations = append(refused.Combinations, combo)
 		}
 	}
-	if err := checkSelectionLayout(ctx, root, project, packages, withFreshness, adapters, layout, candidate, &refused); err != nil {
-		return nil, err
-	}
-	return &refused, nil
+	err = checkSelectionLayout(ctx, root, project, packages, withFreshness, adapters, layout, candidate, &refused)
+	return &refused, err
 }
 
 func checkSelectionLayout(ctx context.Context, root *os.Root, project dependency.Project, packages, withFreshness []adapter.Package, adapters []adapter.Adapter, layout adapter.SkillLayout, candidate bool, refused *adapter.UnsupportedError) error {
@@ -334,7 +354,7 @@ func checkSelectionLayout(ctx context.Context, root *os.Root, project dependency
 			return err
 		}
 	}
-	compiler := preserve.NewCompiler()
+	compiler := projectCompiler(ctx)
 	var conflicts []adapter.SelectionConflict
 	if checkHosts {
 		conflicts, err = adapter.RuleHostConflicts(snapshot, ids, compiler, source, nil)
@@ -346,7 +366,7 @@ func checkSelectionLayout(ctx context.Context, root *os.Root, project dependency
 		conflicts = slices.DeleteFunc(conflicts, func(c adapter.SelectionConflict) bool { return c.Kind == adapter.ConflictAntigravityRuleContent })
 	}
 	if len(conflicts) == 0 && len(refused.Combinations) == 0 && (candidate || slices.Contains(ids, "antigravity")) {
-		state, _, err := dependency.LoadRootStateFiles(root)
+		state, _, err := dependency.LoadRootStateForEdit(root)
 		if err != nil {
 			return err
 		}
@@ -388,7 +408,7 @@ func checkSelectionLayout(ctx context.Context, root *os.Root, project dependency
 					}
 					intents = append(intents, shared...)
 				}
-				if err := verifyAntigravitySurfaces(packages, intents, previous, realize.Ledger{}, snapshot, ids, false, root.Name(), nil); err != nil {
+				if err := verifyAntigravitySurfaces(packages, intents, previous, realize.Ledger{}, snapshot, ids, false, root.Name(), cli.ProjectCommand(root.Name(), "acr", "realize", "--dry-run")); err != nil {
 					return &selectionRenderError{err}
 				}
 			}
@@ -431,10 +451,9 @@ func CheckInitCapabilities(ctx context.Context, root *os.Root, state *dependency
 	return resolver.CheckCapabilityPackages(ctx, root, state, cli.CommandInit, checkProjectCapabilities)
 }
 
-// Before selecting a newly enabled shared tree, refuse an occupied destination.
-// The realization planner independently checks ownership at apply time.
-func checkNewSharedTrees(root *os.Root, packages []adapter.Package, alreadySharing bool) error {
-	state, _, err := dependency.LoadRootStateFiles(root)
+// Check the same ownership evidence before enabling a shared tree or offering it as a remedy.
+func checkNewSharedTrees(root *os.Root, packages []adapter.Package) error {
+	state, _, err := dependency.LoadRootStateForEdit(root)
 	if err != nil {
 		return err
 	}
@@ -442,34 +461,9 @@ func checkNewSharedTrees(root *os.Root, packages []adapter.Package, alreadyShari
 	if err != nil {
 		return err
 	}
-	owned := map[string]bool{}
-	for _, target := range ledger.Targets {
-		if target.Owner == realize.OwnerCoordinator {
-			owned[target.Path] = true
-		}
+	intents, err := adapter.SharedSkillIntents(packages)
+	if err != nil {
+		return err
 	}
-	for _, pkg := range packages {
-		if alreadySharing && slices.ContainsFunc(state.Lock.Dependencies, func(d dependency.LockedDependency) bool { return d.Source == pkg.Source }) {
-			continue
-		}
-		targets, err := adapter.SharedSkillTargets(pkg)
-		if err != nil {
-			return err
-		}
-		for _, file := range targets {
-			if owned[file] {
-				continue
-			}
-			if err := realize.ValidateParentDirectories(root, file); err != nil {
-				return err
-			}
-			if _, err := root.Lstat(file); errors.Is(err, os.ErrNotExist) {
-				continue
-			} else if err != nil {
-				return err
-			}
-			return cli.Error{ExitCode: cli.ExitConflict, Code: "realization_conflict", Actionable: true}.WithMessage("ACR does not own %s. Move it out of the shared skill tree and retry. Nothing was written.", file)
-		}
-	}
-	return nil
+	return checkUnownedIntents(root, ledger, adapter.BlockedOutputs{}, intents)
 }

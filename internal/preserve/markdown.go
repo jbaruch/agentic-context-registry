@@ -189,16 +189,9 @@ func compileMarkdown(request adapter.MarkdownCompileRequest) (adapter.SharedComp
 // bindMarkdownOwnership returns the blocks the ledger owns and refuses every
 // other block unless this run rewrites it.
 //
-// A ledger entry binds a block to the exact bytes ACR wrote, so an owned block
-// whose hash differs was edited and conflicts. A block without a ledger entry
-// is adopted only when a current insertion carries its ID: the ID hashes the
-// source, artifact and adapter the parser already checked against the marker,
-// so the span names the very contribution this run writes. That is the shared
-// file committed from another checkout, where the ledger is local and absent:
-// a fresh clone or linked worktree. Its body may be older package content, and
-// without a ledger nothing tells that apart from an edit inside the markers, so
-// adoption rewrites the span to the desired bytes. Text outside the markers is
-// preserved as always. A block no current insertion claims stays a conflict.
+// Ledger entries bind markers to exact managed bytes. Without a ledger, as in a
+// fresh clone, a marker this run writes identifies ACR's older block, so its
+// body is rewritten. Text outside markers and unclaimed blocks stay the user's.
 func bindMarkdownOwnership(target adapter.SharedTarget, blocks []markdownBlock, desired map[string]adapter.MarkdownInsertion) (map[string]markdownBlock, error) {
 	byID := make(map[string]markdownBlock, len(blocks))
 	for _, block := range blocks {
@@ -223,7 +216,9 @@ func bindMarkdownOwnership(target adapter.SharedTarget, blocks []markdownBlock, 
 			return nil, conflict(CodeMarkerConflict, target.Path, fmt.Sprintf("marker %s attribution does not match the ledger", id))
 		}
 		if hashBytes(block.raw) != entry.ManagedHash {
-			return nil, conflict(CodeMarkerConflict, target.Path, fmt.Sprintf("ledger-owned marker %s was edited", id))
+			return nil, &ConflictError{Code: CodeMarkerConflict, Path: target.Path,
+				Message:     fmt.Sprintf("ledger-owned marker %s was edited", id),
+				EditedBlock: &entry, Shared: target.Previous.Ownership == realize.OwnershipShared}
 		}
 		owned[id] = block
 	}

@@ -76,6 +76,7 @@ func invocationAgents(invocation cli.Invocation) []string {
 // the Unix setup, migration, freshness or release-notice applications.
 func NewWindowsApplication(github dependency.GitHub) cli.Application {
 	app := NewApplication(github)
+	app.service.platform = "windows"
 	return cli.ApplicationFunc(func(ctx context.Context, invocation cli.Invocation) (cli.Result, error) {
 		switch invocation.Command {
 		case cli.CommandInstall, cli.CommandUninstall:
@@ -109,6 +110,12 @@ func checkWindowsSource(invocation cli.Invocation) error {
 // Execute dispatches realization and dependency commands.
 func (application *Application) Execute(ctx context.Context, invocation cli.Invocation) (cli.Result, error) {
 	ctx = adapter.WithSkillSettings(ctx)
+	switch invocation.Command {
+	case cli.CommandUpdate:
+		if err := CheckMissingLock(invocation.ProjectDirectory); err != nil {
+			return cli.Result{}, err
+		}
+	}
 	var mode realize.Mode
 	switch invocation.Command {
 	case cli.CommandRealize:
@@ -119,10 +126,10 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 	case cli.CommandCheck:
 		mode = realize.ModeCheck
 	case cli.CommandVerify:
-		return verify(cli.RecoveryProject(ctx, invocation.ProjectDirectory))
+		return verify(ctx, cli.RecoveryProject(ctx, invocation.ProjectDirectory))
 	case cli.CommandUninstall:
 		return application.uninstall(ctx, invocation)
-	case cli.CommandInstall, cli.CommandUpdate:
+	case cli.CommandInstall, cli.CommandUpdate, cli.CommandResume:
 		return application.resolveThenRealize(ctx, invocation)
 	case cli.CommandPrepareExclusion:
 		authorize := func(projectDirectory string) error {
@@ -169,6 +176,9 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 			}
 		}
 		failure := realizationError(ctx, err, invocation)
+		if files, ok := errors.AsType[adapter.BlockedOutputs](err); ok && !result.RolledBack {
+			failure = blockedFailure(files, "Nothing was written.", cli.ProjectCommand(cli.RecoveryProject(ctx, invocation.ProjectDirectory), "acr", "install"))
+		}
 		var scoped *cli.Error
 		if result.dependencyRecovery != "" && errors.As(failure, &scoped) {
 			scoped.TextMessage = scoped.Code + ": " + result.dependencyRecovery
@@ -189,6 +199,9 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 // the first step. A failed realization leaves the written state in place and
 // names the plain 'acr realize' that finishes it.
 func (application *Application) resolveThenRealize(ctx context.Context, invocation cli.Invocation) (result cli.Result, err error) {
+	if invocation.Command == cli.CommandInstall {
+		ctx = context.WithValue(ctx, installCompilerKey{}, invocation)
+	}
 	if invocation.LocalPath != "" && invocation.ChooseInstallSetup != nil && !invocation.LockOnly {
 		var release func() error
 		ctx, release = dependency.WithLocalInstallSnapshot(ctx)
@@ -227,6 +240,23 @@ func (application *Application) resolveThenRealize(ctx context.Context, invocati
 		realized, err = application.service.ApplyResolved(ctx, invocation.ProjectDirectory, change, true)
 	}
 	if err != nil {
+		if realized.RolledBack {
+			cli.ReportNotice(ctx, cli.Notice{Code: "transaction_rolled_back", Message: "Rolled back the interrupted transaction."})
+		}
+		var local *dependency.LocalSourceError
+		if invocation.Command == cli.CommandUpdate && invocation.Output != cli.OutputJSON &&
+			errors.As(err, &local) && local.Code == cli.CodeLocalSourceChanged && errors.Is(err, dependency.ErrLocalContentChanged) {
+			result.Message = ""
+			status := "No dependency changes were written."
+			if change.Changed && !invocation.DryRun {
+				status = "Dependency changes were saved. Agent files still need refreshing."
+			}
+			failure := dependency.LocalCLIError(err)
+			failure.Actionable = true
+			failure.TextMessage = fmt.Sprintf("%s\nUpdate checks published releases. %s\nInstall writes the lock and agent files. To refresh authorized local plugins, run %s",
+				diagnostic.Escape(local.Err.Error()), status, cli.ApplyRecoveryCommand(ctx, invocation.ProjectDirectory, cli.CommandInstall, nil))
+			return result, failure
+		}
 		var concurrent *ConcurrentStateChangeError
 		if errors.As(err, &concurrent) {
 			// The files were written, but nothing is installed.
@@ -238,7 +268,7 @@ func (application *Application) resolveThenRealize(ctx context.Context, invocati
 		if configureUpdate && errors.As(err, &refusal) && refusal.Actionable {
 			return result, err
 		}
-		return result, afterResolveError(ctx, err, invocation, change.Changed)
+		return result, afterResolveError(ctx, err, invocation, change.Changed, realized.RolledBack)
 	}
 	message := realizationMessage(mode, realized)
 	if invocation.Command == cli.CommandInstall && len(realized.setupFiles) > 0 {
@@ -266,7 +296,9 @@ func (application *Application) resolveThenRealize(ctx context.Context, invocati
 	result.Notices = mergeNotices(result.Notices, realizationNotices(invocation, realized.Notices, mode == realize.ModeApply && !change.Changed && !realized.Plan.HasChanges(), invocation.ChooseInstallSetup != nil || invocation.AddingInstallAgents || realized.first))
 	realized.Notices = nil
 	result.PackageContents = realized.PackageContents
-	result.Value = resolvedRealization{ChangeResult: change, Realization: realized}
+	if invocation.Command != cli.CommandResume {
+		result.Value = resolvedRealization{ChangeResult: change, Realization: realized}
+	}
 	if invocation.Command != cli.CommandUpdate || mode != realize.ModeApply || realized.RolledBack || changes != 0 {
 		receipt := change.Receipt(invocation, &realized.Plan.NextLedger)
 		if strings.HasPrefix(receipt, "Already ") && !realized.RolledBack && changes == 0 {
@@ -306,17 +338,35 @@ type resolvedRealization struct {
 
 // afterResolveError keeps the exit classification of a realization failure
 // and says what the dependency step already wrote. A dry run wrote nothing.
-func afterResolveError(ctx context.Context, err error, invocation cli.Invocation, changed bool) error {
-	status, retry := "Nothing was written.", invocation.Command
-	if changed && !invocation.DryRun {
-		status, retry = "agents.yaml and .agents/registry.lock were written. No native files changed.", cli.CommandRealize
+func afterResolveError(ctx context.Context, err error, invocation cli.Invocation, changed, rolledBack bool) error {
+	status := "Dependency resolution completed."
+	if invocation.DryRun {
+		status = "Nothing was written."
+	} else if changed {
+		status = "agents.yaml and .agents/registry.lock were written."
 	}
-	if duplicate := duplicateConfigRefusal(ctx, err, retry, status); duplicate != nil {
-		return duplicate
+	if files, ok := errors.AsType[adapter.BlockedOutputs](err); ok {
+		command := cli.ProjectCommand(cli.RecoveryProject(ctx, invocation.ProjectDirectory), "acr", "install")
+		if invocation.Command == cli.CommandInstall && invocation.DryRun {
+			// A preview has not saved its package or setup selection.
+			command = cli.ApplyRecoveryCommand(ctx, invocation.ProjectDirectory, cli.CommandInstall, nil)
+		}
+		blocked := status
+		if !changed && !rolledBack {
+			blocked = "Nothing was written."
+		} else if !changed {
+			blocked = ""
+		}
+		return blockedFailure(files, blocked, command)
 	}
 	failure := cli.Error{ExitCode: cli.ExitOperational, Code: "realization_failed", Message: err.Error(), Cause: err}
 	if classified := (*cli.Error)(nil); errors.As(realizationError(ctx, err, invocation), &classified) {
 		failure = *classified
+	}
+	var edited *preserve.ConflictError
+	if failure.TextMessage != "" && errors.As(err, &edited) && edited.EditedBlock != nil {
+		failure.TextMessage = status + "\n" + failure.TextMessage
+		return &failure
 	}
 	var conflicts *realize.ConflictError
 	if errors.As(err, &conflicts) {
@@ -341,7 +391,7 @@ func afterResolveError(ctx context.Context, err error, invocation cli.Invocation
 	case changed:
 		boundary := "realization failed after %s and %s were written: "
 		if conflicts != nil {
-			boundary = "%s and %s were written. No native files changed." + separator
+			boundary = "%s and %s were written." + separator
 		}
 		followup := "fix the cause, then run " + cli.RecoveryCommand(ctx, cli.CommandRealize, nil)
 		if conflicts != nil && conflicts.TextMessage() != "" {
@@ -374,7 +424,7 @@ func (application *Application) uninstall(ctx context.Context, invocation cli.In
 		}
 		return cli.Result{}, realizationError(ctx, err, invocation)
 	}
-	result, err := application.service.uninstall(ctx, invocation.ProjectDirectory, invocation.Source, invocation.DryRun, invocation.LockOnly)
+	result, err := application.service.uninstall(ctx, invocation)
 	if err != nil {
 		if errors.Is(err, errUninstallRolledBack) {
 			return cli.Result{Value: map[string]bool{"rolledBack": true}}, cli.NewActionableError(cli.Error{
@@ -392,12 +442,15 @@ func (application *Application) uninstall(ctx context.Context, invocation cli.In
 		}
 		return cli.Result{}, failure
 	}
-	return cli.Result{
+	response := cli.Result{
 		PackageContents: result.contents,
-		Message:         uninstallMessage(result, invocation.DryRun, invocation.LockOnly),
 		Value:           result,
 		Notices:         realizationNotices(invocation, result.Notices, false, false),
-	}, nil
+	}
+	if invocation.Output != cli.OutputJSON {
+		response.Message = uninstallMessage(ctx, result, cli.RecoveryProject(ctx, invocation.ProjectDirectory), invocation.DryRun, invocation.LockOnly)
+	}
+	return response, nil
 }
 
 // installedSources lists what uninstall can remove, so a wrong or missing
@@ -446,8 +499,8 @@ func uninstallError(ctx context.Context, err error, invocation cli.Invocation) e
 
 // uninstallMessage names the removed release, the agents it covered and where
 // it removed native files. Under --lock-only nothing was realized, so it names
-// the follow-up instead.
-func uninstallMessage(result UninstallResult, dryRun, lockOnly bool) string {
+// the files still holding the package's output and the follow-up instead.
+func uninstallMessage(ctx context.Context, result UninstallResult, projectDirectory string, dryRun, lockOnly bool) string {
 	removed := result.Source
 	if result.Removed != nil {
 		removed += "@" + result.Removed.Reference()
@@ -456,26 +509,46 @@ func uninstallMessage(result UninstallResult, dryRun, lockOnly bool) string {
 	if dryRun {
 		verb = "Would remove"
 	}
-	if lockOnly && dryRun && result.VendorTreeRemoval != nil {
-		return fmt.Sprintf("Would remove %s from %s and %s and delete the entire vendor tree at %s.", removed, dependency.ProjectFilename, dependency.LockFilename, result.VendorTreeRemoval.Path)
-	}
+	var message string
 	if lockOnly {
-		message := fmt.Sprintf("%s %s from %s and %s.", verb, removed, dependency.ProjectFilename, dependency.LockFilename)
-		if result.followUp != "" {
-			message += "\n" + result.followUp
+		message = fmt.Sprintf("%s %s from %s and %s.", verb, removed, dependency.ProjectFilename, dependency.LockFilename)
+	} else {
+		message = fmt.Sprintf("%s %s", verb, removed)
+		if len(result.Agents) != 0 {
+			message += " for " + strings.Join(result.Agents, ", ")
 		}
-		return message
+		message += "."
 	}
-	message := fmt.Sprintf("%s %s", verb, removed)
-	if len(result.Agents) != 0 {
-		message += " for " + strings.Join(result.Agents, ", ")
+	if tree := result.VendorTreeRemoval; tree != nil && tree.Exists() {
+		message += fmt.Sprintf("\n%s the entire vendor folder %s (%d files, including any files you added).", verb, diagnostic.Escape(tree.Path), tree.Files)
 	}
-	message += "."
-	written, gone, kept := splitRemoved(result.Plan)
-	if destinations := receiptDestinations(verb+" from: ", append(written, gone...)); destinations != "" {
-		message += "\n" + destinations
+	if result.followUp != "" {
+		message += "\n" + result.followUp
 	}
-	return message + keptLine(kept, dryRun)
+	switch {
+	case !result.hasOwnership:
+		message += "\nNo prior ownership record. Review any previously generated files before removing them manually."
+	case lockOnly && result.outputs:
+		// No count: realize also retires shared hook runtimes, which only a
+		// full plan can attribute.
+		hooks := "None of them registers a hook."
+		if result.hooks {
+			hooks = "Registered hooks can still run."
+		}
+		cleanup := cli.AgentProjectCommand(projectDirectory, result.unselected, "realize")
+		if dryRun {
+			// Realization removes the package only after the uninstall itself runs.
+			cleanup = cli.ApplyRecoveryCommand(ctx, projectDirectory, cli.CommandUninstall, nil) + " && " + cleanup
+		}
+		message += fmt.Sprintf("\nIts generated files are still on disk. %s To remove them, run\n%s", hooks, cleanup)
+	case !lockOnly:
+		written, gone, kept := splitRemoved(result.Plan)
+		if destinations := receiptDestinations(verb+" from: ", append(written, gone...)); destinations != "" {
+			message += "\n" + destinations
+		}
+		message += keptLine(kept, dryRun)
+	}
+	return message
 }
 
 // realizationNotices converts realization notices for output. A missing
@@ -507,29 +580,17 @@ func realizationNotices(invocation cli.Invocation, notices []adapter.Notice, unc
 	return result
 }
 
-// duplicateConfigRefusal names the actual write boundary and the command
-// that can finish once the owner has reconciled their config.
-func duplicateConfigRefusal(ctx context.Context, err error, retry cli.Command, status string) *cli.Error {
-	var conflict *preserve.ConflictError
-	var native *adapter.NativeValidationError
-	remedy := "Then run"
-	if errors.As(err, &conflict) && conflict.Code == preserve.CodeDuplicateConfigEntry {
-		remedy = "Reconcile the duplicate entries in " + conflict.Path + ", then run"
-	} else if !errors.As(err, &native) || native.Code != adapter.CodeDuplicateConfigEntry {
-		return nil
-	}
-	return cli.Error{ExitCode: cli.ExitConflict, Code: "realization_conflict", Cause: err, Actionable: true}.WithMessage(
-		"%s\n%s %s %s", err.Error(), status, remedy, cli.RecoveryCommand(ctx, retry, nil))
-}
-
 func realizationError(ctx context.Context, err error, invocation cli.Invocation) error {
 	command := invocation.Command
+	if files, ok := errors.AsType[adapter.BlockedOutputs](err); ok {
+		return blockedFailure(files, "", cli.ProjectCommand(cli.RecoveryProject(ctx, invocation.ProjectDirectory), "acr", "install"))
+	}
 	var usage *cli.Error
-	if errors.As(err, &usage) && (usage.Code == "usage" || usage.Code == "setup_cancelled" || usage.Code == "not_implemented" || usage.Code == adapter.CodeUnsupportedAdapterCapability || usage.Code == "realization_conflict" || usage.Code == "realization_failed") {
+	if errors.As(err, &usage) && (usage.Code == "usage" || usage.Code == "setup_cancelled" || usage.Code == "not_implemented" || usage.Code == adapter.CodeUnsupportedAdapterCapability || usage.Code == "realization_conflict" || usage.Code == "realization_failed" || usage.Code == cli.CodeProjectStateConflict) {
 		return usage
 	}
-	if duplicate := duplicateConfigRefusal(ctx, err, command, "Nothing was written."); duplicate != nil {
-		return duplicate
+	if usage != nil && usage.Actionable && dependency.LocalCLIError(usage.Cause) != nil {
+		return usage
 	}
 	if local := dependency.LocalCLIError(err); local != nil {
 		return local
@@ -607,8 +668,18 @@ func realizationError(ctx context.Context, err error, invocation cli.Invocation)
 	var mixed *MixedAdapterTargetError
 	var fileConflict *realize.FileTransactionConflictError
 	if errors.As(err, &engineConflict) || errors.As(err, &preserveConflict) || errors.As(err, &malformed) || errors.As(err, &duplicate) || errors.As(err, &native) || errors.As(err, &mixed) || errors.As(err, &fileConflict) {
+		if preserveConflict != nil && preserveConflict.EditedBlock != nil && invocation.Output != cli.OutputJSON {
+			retry := cli.ApplyRecoveryCommand(ctx, invocation.ProjectDirectory, cli.CommandRealize, invocation.Agents)
+			what := "inside the " + diagnostic.Escape(preserveConflict.EditedBlock.Source) + " block"
+			if preserveConflict.Code == preserve.CodeConfigConflict {
+				what = "to ACR's " + diagnostic.Escape(preserveConflict.EditedBlock.ArtifactID) + " entry"
+			}
+			message := fmt.Sprintf("%q contains an edit %s. Nothing was overwritten.\n%s",
+				preserveConflict.Path, what, editRecovery(preserveConflict.Path, preserveConflict.Shared, retry))
+			return &cli.Error{ExitCode: cli.ExitConflict, Code: "realization_conflict", Message: err.Error(), TextMessage: message, Cause: err, Actionable: true}
+		}
 		// A preservation refusal with its own remedy needs no generic recovery line.
-		actionable := (engineConflict != nil || preserveConflict != nil) && diagnostic.AdviceText(err) != ""
+		actionable := (preserveConflict != nil || engineConflict != nil && invocation.Output != cli.OutputJSON) && diagnostic.AdviceText(err) != ""
 		return &cli.Error{ExitCode: cli.ExitConflict, Code: "realization_conflict", Message: err.Error(), Cause: err, Actionable: actionable}
 	}
 	failure := &cli.Error{ExitCode: cli.ExitOperational, Code: "realization_failed", Message: err.Error(), Cause: err}

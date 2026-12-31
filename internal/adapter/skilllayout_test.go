@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/jbaruch/agentic-context-registry/internal/cli"
 )
 
 func TestSkillLayoutLoadsEachSkillOnceWherePossible(t *testing.T) {
@@ -287,8 +289,9 @@ func TestUnreadableCursorSettingIsANoticeNotARefusal(t *testing.T) {
 		t.Fatalf("Cursor reads %s, Grok loads %v; want the native fallback", layout.Tree("cursor"), layout.Loaded("grok"))
 	}
 	notices := layout.Notices("project")
-	if len(notices) != 1 || !strings.Contains(notices[0].Message, "sqlite3") || !strings.Contains(notices[0].Message, "Grok") {
-		t.Fatalf("Notices() = %+v, want one skill_layout notice naming sqlite3 and Grok's extra copy", notices)
+	next := "After installing sqlite3, run " + cli.ProjectCommand("project", "acr", "realize") + "."
+	if len(notices) != 1 || !strings.Contains(notices[0].Message, "sqlite3") || !strings.Contains(notices[0].Message, "Grok") || !strings.HasSuffix(notices[0].Message, " "+next) {
+		t.Fatalf("Notices() = %+v, want one skill_layout notice naming sqlite3, Grok's extra copy and %q", notices, next)
 	}
 }
 

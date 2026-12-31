@@ -9,7 +9,9 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 
 	"github.com/jbaruch/agentic-context-registry/internal/buildinfo"
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
@@ -64,7 +66,7 @@ func (r *Runner) Run(ctx context.Context, args []string) int {
 		return r.renderError(string(command), wantsJSON(args[1:]), commandError(err))
 	}
 	if help {
-		return r.renderText(helpFor(command))
+		return r.renderText(helpFor(command, original.operands...))
 	}
 	if command == CommandSkill && invocation.Subcommand == "show" {
 		if invocation.SkillReference {
@@ -112,11 +114,18 @@ func (r *Runner) Run(ctx context.Context, args []string) int {
 		}
 	}
 
-	if command == CommandReview && r.interactive && invocation.Output != OutputJSON && !invocation.NonInteractive {
+	interactiveText := r.interactive && invocation.Output != OutputJSON && !invocation.NonInteractive
+	if command == CommandReview && interactiveText {
 		invocation.Progress = func(line string) error {
 			_, err := writeAll(r.stderr, []byte(line+"\n"))
 			return err
 		}
+	}
+	if interactiveText {
+		original.wait = sync.OnceValue(func() error {
+			_, err := writeAll(r.stderr, []byte("Waiting for another ACR command in this project. Press Ctrl-C to stop waiting.\n"))
+			return err
+		})
 	}
 	var notices []Notice
 	ctx = context.WithValue(ctx, commandLineKey{}, original)
@@ -169,6 +178,13 @@ func ReportNotice(ctx context.Context, notice Notice) bool {
 		*notices = append(*notices, notice)
 	}
 	return ok
+}
+
+// NoticeReported reports whether a nested operation already reported a notice
+// with this code during the running command.
+func NoticeReported(ctx context.Context, code string) bool {
+	notices, _ := ctx.Value(noticeContextKey{}).(*[]Notice)
+	return notices != nil && slices.ContainsFunc(*notices, func(notice Notice) bool { return notice.Code == code })
 }
 
 // installSourceError enriches only the refusal of the supplied bare source.

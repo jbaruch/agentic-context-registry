@@ -109,7 +109,7 @@ func TestCoexistenceReportBoundsTextAndPreservesJSON(t *testing.T) {
 	for _, want := range []string{
 		"Package inventory\n  " + shown + " (" + shown + ", " + shown + ")\n    skill " + shown + "  unsupported",
 		"Vendored packages\n  " + shown + "  " + shown + "  sha256:vendor",
-		"Removed (rollback)\n  delete  " + shown + "  sha256:removed\n    replacement: " + shown,
+		"Planned removals\n  delete  " + shown + "  sha256:removed\n    replacement: " + shown,
 		"Retained Tessl output\n  " + shown + "  retained",
 		"Stale tracked references\n  " + shown + ":5  " + shown + "\n    replacement: " + shown,
 		"Accepted reviewed changes\n  " + shown + " rule " + shown + "  lossy\n    detail: " + shown,
@@ -131,5 +131,21 @@ func TestCoexistenceReportBoundsTextAndPreservesJSON(t *testing.T) {
 
 	if !reflect.DeepEqual(decoded, report) {
 		t.Fatal("report evidence changed during text rendering or JSON round-trip")
+	}
+}
+
+func TestFinalizePreviewNamesEveryPlace(t *testing.T) {
+	report := MigrationReport{Mode: "finalize", DryRun: true, FinalizationReady: true, Removed: []RemovalRecord{
+		{Path: ".tessl/RULES.md", Operation: "delete"},
+		{Path: "tessl.json", Operation: "delete"},
+		{Path: ".claude/skills/tessl__a/SKILL.md", Operation: "delete"},
+		{Path: ".claude/skills/tessl__b/SKILL.md", Operation: "delete"},
+		{Path: "AGENTS.md", Operation: "edit"},
+	}}
+	got, ok := FormatChangeSummary(report)
+	want := "Preview only. Would remove 5 Tessl items. Nothing was written or removed.\n" +
+		"  .claude/skills/tessl__a/\n  .claude/skills/tessl__b/\n  .tessl/\n  AGENTS.md\n  tessl.json\n"
+	if !ok || got != want {
+		t.Fatalf("summary = %q, %v; want %q", got, ok, want)
 	}
 }

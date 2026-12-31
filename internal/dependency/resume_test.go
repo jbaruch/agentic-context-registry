@@ -70,6 +70,9 @@ func TestResumeDryRunWritesNothing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Resume(--dry-run) error = %v", err)
 	}
+	if state, ok := result.Proposed(); !ok || state.Lock.Dependencies[0].Tag != "v1.4.1" {
+		t.Fatal("missing resumed state for realization preview")
+	}
 	if !result.Changed {
 		t.Fatal("Resume(--dry-run) Changed = false, want the planned resume reported")
 	}
@@ -98,8 +101,18 @@ func TestResumeClearsTheHoldTransactionally(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Resume() error = %v", err)
 	}
+	if message := changeOutput(cli.Invocation{Command: cli.CommandResume}, result, nil).Message; !strings.Contains(message, heldSource+" "+heldTag+" -> v1.4.1") {
+		t.Errorf("missing active release: %s", message)
+	}
 	if !result.Changed {
 		t.Fatal("Resume() Changed = false")
+	}
+	if state, ok := result.Proposed(); !ok || state.Lock.Dependencies[0].Commit != newerCommit {
+		t.Error("missing committed state for realization")
+	}
+	out, stderr, code := runApplication(t, NewApplication(&fakeGitHub{err: errors.New("unexpected lookup")}), "resume", heldSource, "--project", root)
+	if code != 0 || stderr != "" || !strings.Contains(out, "nothing to resume. It tracks latest. Nothing was written.") {
+		t.Errorf("repeat exit %d: %s%s", code, out, stderr)
 	}
 	loaded, err := LoadState(root)
 	if err != nil {
@@ -177,13 +190,13 @@ func TestResumeRejectsSourcesWithoutAHold(t *testing.T) {
 		wantMessage string
 	}{
 		{name: "undeclared", source: "github:owner/missing", wantMessage: "is not declared"},
-		{name: "declared without a hold", source: siblingSourc, wantMessage: "has no rollback hold; nothing to resume"},
+		{name: "pinned without a hold", source: siblingSourc, wantMessage: "has no rollback hold; nothing to resume"},
 	}
 	root := t.TempDir()
 	state := State{
-		Project: Project{SchemaVersion: CurrentSchemaVersion, Dependencies: []Declaration{{Source: siblingSourc, Requested: "latest"}}},
+		Project: Project{SchemaVersion: CurrentSchemaVersion, Dependencies: []Declaration{{Source: siblingSourc, Requested: "v2.0.0"}}},
 		Lock: Lockfile{SchemaVersion: CurrentSchemaVersion, Dependencies: []LockedDependency{{
-			Source: siblingSourc, Requested: "latest", Kind: ResolutionRelease, ReleaseID: 5, Tag: "v2.0.0",
+			Source: siblingSourc, Requested: "v2.0.0", Kind: ResolutionRelease, ReleaseID: 5, Tag: "v2.0.0",
 			Commit: strings.Repeat("1", 40), PackageVersion: "2.0.0", ContentHash: "sha256:" + strings.Repeat("3", 64),
 		}}},
 	}
@@ -229,13 +242,14 @@ func TestResumeUsageAndJSONEnvelope(t *testing.T) {
 			OK      bool   `json:"ok"`
 			Command string `json:"command"`
 			Result  struct {
-				Changed bool `json:"changed"`
+				Changed  bool            `json:"changed"`
+				Versions []VersionChange `json:"versions"`
 			} `json:"result"`
 		}
 		if err := json.Unmarshal(stdout.Bytes(), &envelope); err != nil {
 			t.Fatalf("decode %q: %v", stdout.String(), err)
 		}
-		if !envelope.OK || envelope.Command != "resume" || !envelope.Result.Changed {
+		if !envelope.OK || envelope.Command != "resume" || !envelope.Result.Changed || len(envelope.Result.Versions) != 1 || envelope.Result.Versions[0].To != "v1.4.1" {
 			t.Fatalf("resume envelope = %#v", envelope)
 		}
 		for name, digest := range before {

@@ -110,8 +110,8 @@ func TestUpdateTextReportsEachLockedVersion(t *testing.T) {
 			prepare:   publishReportRelease,
 			arguments: []string{"--dry-run"},
 			want: []string{
-				"update would update dependency state.\nRerun without --dry-run to write agents.yaml and .agents/registry.lock.",
-				pinnedUnchanged, reportLatest + " v1.0.0 -> v2.0.0",
+				reportLatest + " v1.0.0 -> v2.0.0", pinnedUnchanged,
+				"Nothing written. Rerun without --dry-run to apply.",
 			},
 		},
 		{

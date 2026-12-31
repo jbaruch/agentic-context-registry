@@ -47,14 +47,15 @@ func TestCompileGeneratedFileRejectsUnmanagedExistingTarget(t *testing.T) {
 			File: &GeneratedFile{Owner: OwnerRef{Source: "github:owner/pkg", ArtifactID: "rule-a", SourcePath: "rules/a.md", Kind: ArtifactRule}, Content: []byte("managed\n")},
 		}},
 	}}
-	_, err := compileOutputs(context.Background(), project, realize.Ledger{}, nil, sources)
-	var malformed *MalformedOutputError
-	if !errors.As(err, &malformed) {
-		t.Fatalf("compileOutputs() error = %v, want *MalformedOutputError rejecting unproven existing target", err)
+	// The planner compares every unowned whole file before writing any of them.
+	intents, err := compileOutputs(context.Background(), project, realize.Ledger{}, nil, sources)
+	if err != nil || len(intents) != 1 || intents[0].RecoverGenerated || intents[0].ObservedHash == "" {
+		t.Fatalf("unowned target received overwrite authority: %#v, %v", intents, err)
 	}
+	var malformed *MalformedOutputError
 
 	shared := realize.Ledger{Targets: []realize.Target{{Path: "rules.md", Ownership: realize.OwnershipShared}}}
-	intents, err := compileOutputs(context.Background(), project, shared, nil, sources)
+	intents, err = compileOutputs(context.Background(), project, shared, nil, sources)
 	if !errors.As(err, &malformed) || malformed.Target != "rules.md" || len(intents) != 0 {
 		t.Fatalf("compileOutputs() = %#v, %v, want *MalformedOutputError for shared target and no intents", intents, err)
 	}

@@ -162,7 +162,10 @@ $ acr resume github:example/alpha --dry-run
 # exit: 0
 resume would update dependency state.
 Rerun without --dry-run to write agents.yaml and .agents/registry.lock.
+github:example/alpha v1.0.0 -> v1.0.0
 Would resume latest for github:example/alpha and retire its rollback barrier.
+Realization would apply 4 change(s) for codex.
+AGENTS.md
 ```
 
 ```console
@@ -173,6 +176,8 @@ Realization is current for codex.
 ```
 
 A current checkout passes `check` even when its local receipt is missing, stale, invalid or oversized. The receipt and ignore rule are maintained by successful `acr realize`, the realization phase of `acr uninstall`, non-finalizing `acr migrate tessl` coexistence apply, and install-mode freshness. `acr migrate tessl --finalize` leaves them unchanged; a subsequent realization may refresh them. Check, dry-run and none/outdated freshness do not maintain them. The ignore file converges when the canonical receipt rule `/.acr-applied.json` occurs after every unescaped negation. A later unrelated negation may cause one appended canonical rule; ACR's own `!/registry.lock` [lock rule](dependencies.md#committing-the-lockfile) does not. Fully converged auxiliary files remain untouched on subsequent runs. Auxiliary-only maintenance does not count as a realization change.
+
+When `.agents/registry.lock` exists and `agents.yaml` is missing, every command that reads project state exits `1` with `project_state_conflict` before writing. If HEAD holds `agents.yaml`, it prints the `git restore --source=HEAD -- agents.yaml` command; otherwise restore the file from backup. When `agents.yaml` exists and `.agents/registry.lock` is missing, `realize`, `check` and `verify` stop. Restore the lock from a backup if available. On Unix, run the printed install commands in order. They authorize any local directories on this machine before resolving the full project. Windows Codex can also use a lock rebuilt on a supported Unix host. Packages that follow `latest` may resolve to newer versions. If an explicit local path install rolls back an interrupted transaction, it reports `transaction_rolled_back`.
 
 Receipt reads are bounded at 32 MiB. Check and dry-run treat an oversized receipt as unusable evidence and compare against the committed ledger. Apply refuses an oversized receipt before journaling: back up/remove the named local receipt and retry `acr realize`, preserving `.agents/registry.lock`. Mode-000 receipt or ignore files are refused before opening; deliberately restore readable permissions and retry. When the native plan has no changes, apply renders and compares the receipt before journaling. Plans with native changes render the receipt after output renames bind its final metadata.
 
@@ -188,6 +193,7 @@ $ acr uninstall github:example/alpha --dry-run
 # fixture: github-installed
 # exit: 0
 Would remove github:example/alpha@v1.0.0 for codex.
+No prior ownership record. Review any previously generated files before removing them manually.
 ```
 
 ## Realization
@@ -208,13 +214,13 @@ follow the [manual migration steps](preservation.md#migrate-project-instructions
 
 ## Realizing after a dependency change
 
-`acr install`, `acr update` and `acr uninstall` realize the configured agents after they write `agents.yaml` and `.agents/registry.lock`. `acr realize` stays the rebuild-only command: from an existing lock, for an `--agent` subset or `--track`, and to recover an interrupted run. `acr resume` still stops after the state files.
+`acr install`, `acr update`, `acr resume` and `acr uninstall` realize the configured agents after they write `agents.yaml` and `.agents/registry.lock`. `acr realize` stays the rebuild-only command: from an existing lock, for an `--agent` subset or `--track`, and to recover an interrupted run.
 
-- `--lock-only` skips native realization. Local installs still authorize the source directory. Uninstall still revokes local authorization or deletes the entire vendor tree, including edits. `acr uninstall --lock-only` leaves the removed package's outputs for that `acr realize` to delete. If the selection is empty, uninstall names each remaining owner with `--agent NAME`. When only shared skills remain, plain `acr realize` reconciles them without selecting an adapter.
+- Only `install`, `update` and `uninstall` accept `--lock-only` to skip native realization. Local installs still authorize the source directory. Uninstall still revokes local authorization or deletes the entire vendor tree, including edits. `acr uninstall --lock-only` leaves the removed package's outputs for that `acr realize` to delete, and says that its files are still on disk and whether a registered hook can still run. If the selection is empty, uninstall names each remaining owner with `--agent NAME`. When only shared skills remain, plain `acr realize` reconciles them without selecting an adapter.
 - `--dry-run` previews both steps and writes nothing. A first install with no `agents.yaml` previews realization for the agents and freshness policy the real install would select, and `--freshness` previews the policy it would store. For `acr install PATH`, the preview reads the explicitly named directory without saving authorization. Every retained local dependency still requires machine authorization.
-- When a run changes dependencies, realized files or the ownership ledger, ACR reports each skipped package hook on stderr and, with `--json`, in `result.notices`. This includes automatic session-start updates that change only the lock. On an unchanged apply, text output omits skipped hooks. `install`, `update` and `realize` with `--json` still list them in `result.notices` so CI can check for required hooks. `acr freshness run` omits them. Run `acr check` or a dry run to see which hooks the selected agents currently skip and why.
-- With no configured agents, install and update skip realization. An unchanged update that skips realization still refuses a pending transaction covering either state file. Run `acr realize` to recover it before retrying.
-- If install capability preflight refuses, neither state file is written. If native realization fails after a state commit, `agents.yaml` and the lock stay written. The exit code and error code are the realization failure's, the diagnostic says the state files were written, and plain `acr realize` finishes the work after the cause is fixed.
+- When a run changes dependencies, realized files or the ownership ledger, ACR reports each skipped package hook on stderr and, with `--json`, in `result.notices`. This includes automatic session-start updates that change only the lock. On an unchanged apply, text output omits skipped hooks. `install`, `update`, `resume` and `realize` with `--json` still list them in `result.notices` so CI can check for required hooks. `acr freshness run` omits them. Run `acr check` or a dry run to see which hooks the selected agents currently skip and why.
+- With no configured agents, install, update and resume skip realization. An unchanged update that skips realization still refuses a pending transaction covering either state file. Run `acr realize` to recover it before retrying.
+- If install capability preflight refuses, neither state file is written. If native realization fails after a state commit, `agents.yaml` and the lock stay written. The exit code and error code are the realization failure's, the diagnostic says the state files were written, and the diagnostic gives the retry. For conflicting unowned outputs, move all the listed paths elsewhere and repeat the same install.
 - With `--json`, `install` and `update` add `result.realization`, with the agents, plan and rollback status. Notices appear only in `result.notices`. The realization is absent under `--lock-only` and when no agents are configured.
 
 ## Keeping a workspace fresh from automation
@@ -231,7 +237,11 @@ Select rows with `changed: true` from `result.versions` (absent when empty). Eac
 
 ## Removing a dependency
 
-`acr uninstall` with no SOURCE, or a SOURCE that is not declared, exits `2`. In text it prints `Name the package to remove:` and one ready `acr uninstall SOURCE` command per installed package, or says none are installed; `--json` lists the installed sources in the message. After a removal, the destination line starts with `Removed from:`. `acr uninstall SOURCE` drops the declaration, its rollback hold, and its lock row, then runs the ordinary realization pass over the pruned state. A generated-only target the remaining packages no longer want is deleted; a target shared with another package or with operator content keeps everything else and loses only the removed package's entries, bound to the observed hash. Unmanaged content, other packages' outputs, `freshness`, unknown `agents.yaml` fields, and the machine-local freshness timer are never touched. Uninstall keeps the saved agent selection.
+`acr uninstall` with no SOURCE, or a SOURCE that is not declared, exits `2`. In text it prints `Name the package to remove:` and one ready `acr uninstall SOURCE` command per installed package, or says none are installed; `--json` lists the installed sources in the message. After a removal, the destination line starts with `Removed from:`. `acr uninstall SOURCE` drops the declaration, its rollback hold, and its lock row, then runs the ordinary realization pass over the pruned state. A generated-only target the remaining packages no longer want is deleted; a target shared with another package or with operator content keeps everything else and loses only the removed package's entries, bound to the observed hash. Unmanaged content, other packages' outputs, unknown `agents.yaml` fields, and the machine-local freshness timer are never touched. Uninstall keeps the saved agent selection and the configured freshness policy, and records the default `install` when that field was absent.
+
+If `.agents/registry.lock` is missing or unusable, uninstall exits 4 before changing the project. Existing hooks can still run. When HEAD holds a lock that agrees with `agents.yaml` and pins the package, the refusal prints a `git restore --source=HEAD` command for it; otherwise it prints the install command. Save any edits to generated files before using the install command. A full install rebuilds ownership for the current selection. If the rebuilt ledger omits a live file named by the local receipt, realization exits 4 and keeps the receipt unless a verified layout migration retires that file. Dependency resolution may already have written the lock. Uninstall checks receipt paths against the recorded ledger, including after a lock-only install that skipped realization. If those files belong to an agent `agents.yaml` no longer selects, the refusal prints the `acr init` and `acr install` commands that select it again; rerunning uninstall then removes them. If they belong to a package the lock no longer delivers, as after pulling a teammate's uninstall, it prints that package's `acr uninstall` command to run with the `agents.yaml` and lock this checkout last applied, before restoring the current ones. Install keeps differing unowned generated files and reports their paths together, starting with how many are in the way and what was written. Move the listed files elsewhere and run the printed install command. Each path has a reason, including unexpected skill files and outputs from a previous agent selection. Identical files can be adopted. Shared rule and hook files retain personal content outside the managed entries.
+
+If you rebuilt the lock with a package version that moved a hook to another event, the old registration can survive uninstall. Search your agents' hook files (such as `.claude/settings.json`, `.codex/config.toml` and `.cursor/hooks.json`) for `acr__` and delete entries that name a removed package. Restoring the original lock before uninstalling avoids this.
 
 If an interrupted transaction requires rollback before uninstall can plan, `acr uninstall` first checks recovery authorization. After confirmed rollback it exits `1` without applying the uninstall. Rerun the original command with the same arguments, including `--project` if supplied. With `--json`, the error result includes `rolledBack: true` even if later cleanup or claim release reports an error. Finishing committed vendor cleanup is not a rollback. A non-vendor, state-only uninstall leaves a pending rollback alone if it covers neither dependency state file. With `--dry-run`, a pending transaction is reported as `pending_transaction` before planning, without claiming or recovering the journal.
 
@@ -245,11 +255,12 @@ Removal keys on the declaration, never on a ledger source match. The session-sta
 
 Uninstall accepts no `--agent`. It realizes across the union of the agents `agents.yaml` selects and every agent the ownership ledger records, so a narrowed selection cannot leave another agent's outputs carrying entries for a package that is gone.
 
-Re-rendering the packages that remain needs their sources, so only the last dependency uninstalls fully offline. Materialization runs before any file is planned, so an unreachable source exits `1` with `remaining_packages_unavailable` having written nothing. `--dry-run` prints the same plan and writes nothing, including no state write. A second uninstall of the same source exits `2` with `dependency_not_declared` and names `acr list`.
+With an existing lock, uninstall can remove the last dependency offline. If a surviving locked package cannot be fetched for rendering, uninstall exits `1` with `remaining_packages_unavailable` before writing project files. `--dry-run` prints the same plan and writes nothing, including no state write. A second uninstall of the same source exits `2` with `dependency_not_declared` and names `acr list`.
 
 | Code | Meaning |
 | --- | --- |
 | `dependency_not_declared` | `SOURCE` names no declared dependency; also `acr resume` and `acr update` |
+| `realization_conflict` | The lock is missing or unusable, or installed ownership conflicts with the current files |
 | `remaining_packages_unavailable` | A package that survives the uninstall could not be re-rendered |
 
 Removal ownership conflicts use `realization_conflict` as listed in the [exit-4 table](#exit-4-refusal-codes).
@@ -313,7 +324,7 @@ On a terminal, passing neither asks the same choice as a three-option question w
 
 While a hold stands, `acr install`, `acr update`, and the session-start `install` policy all preserve the held release and never reinstall the rejected one. Both flags then accept only a reference proven not to move the held resolution forward: the reference the lock already resolves, or a semver-older tag. A newer or unorderable reference is refused and names `acr resume`, because a held dependency moves forward through no other path.
 
-`acr resume SOURCE` on a dependency with no hold exits `0`, writes nothing and says what the dependency tracks. It is the only command that resumes `latest`: it deletes the hold from both files, resolves `latest` again, and writes through the same transaction as install. `--dry-run` reports the resolution it would write without touching any file. `acr install SOURCE@REF --pin` also ends a hold, by leaving `latest` behind for a permanent pin rather than returning to it.
+`acr resume SOURCE` on a dependency with no hold exits `0`, writes nothing and says what the dependency tracks. It is the only command that resumes `latest`: it deletes the hold from both files, resolves `latest` again, and refreshes the configured agent files through the same steps as install. `--dry-run` previews both steps. `acr install SOURCE@REF --pin` also ends a hold, by leaving `latest` behind for a permanent pin rather than returning to it.
 
 `acr list` shows the locked version and the rejected release, for example `github:example/alpha v1.0.0 (held after rolling back v2.0.0)`. `acr outdated` explains the hold and suggests `acr resume SOURCE` only when a newer stable release is available. Session start stays silent until then. In `acr outdated --json`, `beyond-barrier` rows carry a `resumeCommand` when the project can resolve.
 
