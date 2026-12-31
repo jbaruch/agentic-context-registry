@@ -262,6 +262,34 @@ func TestInstallSaysHowToCheckUpdatesOnce(t *testing.T) {
 	}
 }
 
+// A file where Antigravity's legacy skill folder would be is not a legacy
+// skill. Install must not fail on it, and must leave the owner's file alone.
+func TestInstallIgnoresFileAtLegacySkillFolder(t *testing.T) {
+	github := newJourneyGitHub(t)
+	alpha := newJourneyPackage(t, "example/alpha", "1.0.0")
+	github.SeedRelease(alpha.fullName, alpha.tag, alpha.commit, alpha.archive)
+	project := newJourneyProject(t, github)
+	if out, err := exec.Command("git", "-C", project.root, "init", "-q").CombinedOutput(); err != nil {
+		t.Fatalf("git init: %s: %v", out, err)
+	}
+	legacy := filepath.Join(project.root, ".agent", "skills")
+	if err := os.MkdirAll(filepath.Dir(legacy), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(legacy, []byte("mine\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	project.run(0, "init", "--agent", "antigravity", "--agent", "claude-code", "--freshness", "none", "--non-interactive")
+	for _, args := range [][]string{{"install", alpha.source, "--dry-run", "--non-interactive"}, {"install", alpha.source, "--non-interactive"}, {"check"}} {
+		if out := project.run(0, args...).stderr; strings.Contains(out, "not a directory") {
+			t.Errorf("acr %v failed on the owner's file:\n%s", args, out)
+		}
+	}
+	if got, err := os.ReadFile(legacy); err != nil || string(got) != "mine\n" {
+		t.Errorf("owner's file changed: %q %v", got, err)
+	}
+}
+
 // Setup without packages still looks for the Git checkout, so Copilot gets
 // the acr outdated advice only outside one.
 func TestBareSetupFindsGitCheckout(t *testing.T) {

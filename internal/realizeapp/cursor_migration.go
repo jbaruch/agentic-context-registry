@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/adapter/cursor"
@@ -268,7 +269,9 @@ func migratedSkillFiles(ctx context.Context, root *os.Root, packages []adapter.P
 		if !bound || len(target.Entries) != 1 || !matches(target.Entries[0]) ||
 			target.Entries[0].Adapter != agent || target.Ownership != realize.OwnershipGenerated ||
 			target.Mode != uint32(file.Mode) || target.OutputHash != fmt.Sprintf("sha256:%x", sha256.Sum256(file.Content)) {
-			if _, err := root.Lstat(file.Target); errors.Is(err, fs.ErrNotExist) {
+			// A file where a parent directory belongs holds no legacy skill; the
+			// write step names it as the blocking entry.
+			if _, err := root.Lstat(file.Target); errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
 				continue
 			} else if err != nil {
 				return nil, err
