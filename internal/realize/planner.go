@@ -412,7 +412,7 @@ func (planner *Planner) planOmitted(plan *Plan, previous Target, snapshot fileSn
 func removesWholeFile(snapshot fileSnapshot, previous Target, intent Intent) bool {
 	return previous.Ownership == OwnershipGenerated && intent.Action == ActionRemove && len(intent.Entries) == 0 &&
 		intent.ManagedIntact && intent.ObservedHash == snapshot.hash &&
-		!hasNonEmptyFragment(intent.PreservedContent)
+		!hasNonEmptyFragment(intent.PreservedContent) && len(bytes.TrimSpace(intent.Content)) == 0
 }
 
 func (planner *Planner) planRemoval(plan *Plan, previous Target, intent Intent, snapshot fileSnapshot, tracked, unmodified bool) {
