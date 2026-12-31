@@ -708,3 +708,15 @@ func TestCopiedSchemaRepairCommands(t *testing.T) {
 		t.Fatalf("preview changed agents.yaml: %q", got)
 	}
 }
+
+// The command already names the restore; running 'acr init' would fail the same way.
+func TestLostProjectFileIsReportedOnce(t *testing.T) {
+	t.Parallel()
+	lost := dependency.ErrMissingProjectWithLock
+	if got := applyError(lost, lost, "."); got.Error() != lost.Error() {
+		t.Fatalf("error = %q", got)
+	}
+	if got := applyError(errors.New("other"), lost, "."); !strings.Contains(got.Error(), "ignore rule") {
+		t.Fatalf("unrelated failure lost the ignore rule problem: %q", got)
+	}
+}
