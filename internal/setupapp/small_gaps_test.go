@@ -1,10 +1,13 @@
 package setupapp
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
+	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 )
 
 // A bare install in a new project has no package to carry the setup. Without a
@@ -64,5 +67,31 @@ func TestInitNamesTheAgentsItReplaces(t *testing.T) {
 	stdout, _, _ = runSetupCLI(t, app, "init", "--project", root, "--agent", "cursor", "--agent", "codex", "--non-interactive")
 	if strings.Contains(stdout, "Replaced") {
 		t.Fatalf("adding an agent reported a replacement: %s", stdout)
+	}
+}
+
+// A lock that outlived agents.yaml needs the restore message, not a request
+// for agents that init would then refuse.
+func TestBareInstallWithOrphanLockNamesTheRestore(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	state := dependency.State{
+		Project: dependency.Project{SchemaVersion: dependency.CurrentSchemaVersion, Dependencies: []dependency.Declaration{{Source: "github:owner/plugin", Requested: "latest"}}},
+		Lock: dependency.Lockfile{SchemaVersion: dependency.CurrentSchemaVersion, Dependencies: []dependency.LockedDependency{{
+			Source: "github:owner/plugin", Requested: "latest", Kind: dependency.ResolutionRelease, ReleaseID: 5, Tag: "v1.0.0",
+			Commit: strings.Repeat("1", 40), PackageVersion: "1.0.0", ContentHash: "sha256:" + strings.Repeat("3", 64),
+		}}},
+	}
+	if err := dependency.WriteState(root, state); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(root, dependency.ProjectFilename)); err != nil {
+		t.Fatal(err)
+	}
+	inner := succeeding()
+	app := installedApplication(inner, &recordingPrompter{}, []string{"codex"})
+	_, stderr, code := runSetupCLI(t, app, "install", "--project", root, "--non-interactive")
+	if code == 0 || len(inner.calls) != 0 || !strings.Contains(stderr, "restore agents.yaml") || strings.Contains(stderr, "No agents selected") {
+		t.Fatalf("exit %d with %d inner calls: %s", code, len(inner.calls), stderr)
 	}
 }
