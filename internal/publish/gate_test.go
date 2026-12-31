@@ -63,19 +63,39 @@ func TestPublishGateRealizesAllAdapters(t *testing.T) {
 	}
 }
 
-func TestPublishGateOversizedRulesRetry(t *testing.T) {
+// A rule that names a skill grows with the skill folder's path, so the shared
+// folders can overflow the Antigravity limit where the native folders fit.
+func skillRuleGate(t *testing.T, lines int) error {
+	t.Helper()
 	root := t.TempDir()
 	if err := os.CopyFS(root, os.DirFS(filepath.Join("..", "adaptertest", "testdata", "all-agents", "package"))); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(root, "rules", "always.md"), []byte(strings.Repeat("Rule.\n", 4000)), 0644); err != nil {
+	rule := strings.Repeat("Read `skills/review-change/references/REFERENCE.md`.\n", lines)
+	if err := os.WriteFile(filepath.Join(root, "rules", "always.md"), []byte(rule), 0644); err != nil {
 		t.Fatal(err)
 	}
 	gate := NewGate()
-	err := gate.Validate(context.Background(), allAgentsAssets(t, root, gate))
-	if err == nil || !strings.Contains(err.Error(), "24000") || !strings.Contains(err.Error(), "acr publish --dry-run") ||
-		strings.Contains(err.Error(), "acr realize") || strings.Contains(err.Error(), "acr-publish-gate-") {
-		t.Fatalf("publish preview error = %v", err)
+	return gate.Validate(context.Background(), allAgentsAssets(t, root, gate))
+}
+
+func TestPublishGateAcceptsRulesThatFitOnlyNativeFolders(t *testing.T) {
+	// 272 lines are 23,904 bytes in the native folders and 24,176 in the shared ones.
+	if err := skillRuleGate(t, 272); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPublishGateRefusesRulesThatFitNeitherLayout(t *testing.T) {
+	err := skillRuleGate(t, 400)
+	var refusal *Error
+	if !errors.As(err, &refusal) || !refusal.Actionable {
+		t.Fatalf("publish gate error = %#v, want an actionable refusal", err)
+	}
+	// The native size is the nearest to the limit.
+	const want = "Shorten the package's rules: Antigravity reads 24,000 bytes; AGENTS.md would be 34,912."
+	if refusal.TextMessage != want {
+		t.Fatalf("publish gate message = %q, want %q", refusal.TextMessage, want)
 	}
 }
 
