@@ -406,6 +406,15 @@ func (planner *Planner) planOmitted(plan *Plan, previous Target, snapshot fileSn
 	planner.planRemoval(plan, previous, Intent{}, snapshot, tracked, unmodified)
 }
 
+// removesWholeFile reports whether an adapter's removal leaves nothing of an
+// unedited generated file. Git still has it, and an empty CLAUDE.md or
+// AGENTS.md serves no one.
+func removesWholeFile(snapshot fileSnapshot, previous Target, intent Intent) bool {
+	return previous.Ownership == OwnershipGenerated && intent.Action == ActionRemove && len(intent.Entries) == 0 &&
+		intent.ManagedIntact && intent.ObservedHash == snapshot.hash &&
+		!hasNonEmptyFragment(intent.PreservedContent)
+}
+
 func (planner *Planner) planRemoval(plan *Plan, previous Target, intent Intent, snapshot fileSnapshot, tracked, unmodified bool) {
 	if !snapshot.exists {
 		if previous.Ownership == OwnershipGenerated {
@@ -419,7 +428,7 @@ func (planner *Planner) planRemoval(plan *Plan, previous Target, intent Intent, 
 		plan.NextLedger.Targets = append(plan.NextLedger.Targets, previous)
 		return
 	}
-	if tracked && unmodified {
+	if tracked && unmodified && !removesWholeFile(snapshot, previous, intent) {
 		retained := snapshot.content
 		reason := "drop ownership while retaining a tracked target"
 		if intent.Action == ActionRemove {
