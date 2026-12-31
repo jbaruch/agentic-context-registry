@@ -193,3 +193,24 @@ func TestOversizedAntigravityIsNotOfferedAgain(t *testing.T) {
 		}
 	}
 }
+
+// The installed-agent advisory reads no package after a command that read none.
+func TestInstalledAgentAdviceStaysOfflineAfterVerify(t *testing.T) {
+	github := newJourneyGitHub(t)
+	plugin := newJourneyPackage(t, "example/alpha", "1.0.0")
+	github.SeedRelease(plugin.fullName, plugin.tag, plugin.commit, plugin.archive)
+	project := newJourneyProject(t, github)
+	project.run(0, "install", plugin.source, "--agent", "codex", "--freshness", "none", "--non-interactive")
+	project.run(0, "realize", "--track")
+	if err := os.MkdirAll(filepath.Join(os.Getenv("HOME"), ".gemini", "antigravity"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	github.ResetRequests()
+	out := project.run(0, "verify")
+	if !strings.Contains(out.stderr, "Also installed here: antigravity") {
+		t.Fatalf("verify did not name the installed agent:\n%s", out.stderr)
+	}
+	if requests := github.Requests(); len(requests) != 0 {
+		t.Fatalf("verify reached the network: %v", requests)
+	}
+}

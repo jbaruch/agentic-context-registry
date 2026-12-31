@@ -143,11 +143,6 @@ func Compatible(kept, candidates []string, layout Layout) (selected []string, wi
 // CompatibleDefaults prefers project agents for initial setup, but can
 // withhold a project agent when the verified package would conflict.
 func CompatibleDefaults(project, installed []string, layout Layout) (selected []string, withheld []Withheld) {
-	// Antigravity reads root AGENTS.md independently. Resolve another host's
-	// layout conflict against that reader, even if only the machine detected it.
-	if slices.Contains(installed, "antigravity") {
-		project = Union(project, []string{"antigravity"})
-	}
 	return compatible(project, installed, layout, true)
 }
 

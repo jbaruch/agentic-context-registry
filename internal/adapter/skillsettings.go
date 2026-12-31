@@ -100,6 +100,9 @@ func cursorThirdPartySkills(ctx context.Context) (bool, error) {
 	const query = `BEGIN; PRAGMA user_version; SELECT CASE CAST(value AS TEXT) WHEN 'true' THEN 'on' WHEN 'false' THEN 'off' ELSE 'invalid' END
 FROM ItemTable WHERE key = 'cursor/thirdPartyExtensibilityEnabled'; COMMIT`
 	out, err := exec.CommandContext(ctx, "sqlite3", "-batch", "-readonly", "-init", os.DevNull, "-cmd", ".timeout 2000", db, query).Output()
+	if errors.Is(err, exec.ErrNotFound) {
+		return false, fmt.Errorf("install sqlite3 to read %s", db)
+	}
 	if err != nil {
 		return false, fmt.Errorf("read %s with sqlite3: %w", db, err)
 	}
