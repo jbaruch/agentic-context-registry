@@ -322,7 +322,7 @@ func explain(conflict adapter.SelectionConflict) explanation {
 // a command realization would still refuse.
 func withheldNotice(held setup.Withheld, selected []string, layout setup.Layout, projectDirectory string) cli.Notice {
 	found := explain(held.Conflict)
-	message := fmt.Sprintf("%s was detected but left out of the default selection: %s.", held.Agent, found.reason)
+	message := fmt.Sprintf("%s was detected but left out of the default selection: %s.", held.Agent, strings.TrimSuffix(found.reason, "."))
 	if held.Conflict.Kind == adapter.ConflictAntigravityRuleContent {
 		return cli.Notice{Code: "detected_agent_not_selected", Message: message}
 	}
