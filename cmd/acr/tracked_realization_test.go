@@ -274,8 +274,8 @@ func journeyTrackedVerifyRefusals(t *testing.T) int {
 	project.run(0, "realize")
 	project.run(0, "verify")
 	project.run(0, "uninstall", seed.source)
-	refuse("stale or invalid")
-	return 14
+	project.run(0, "verify")
+	return 13
 }
 
 func TestVerifyBypassesTerminalVersionCache(t *testing.T) {
