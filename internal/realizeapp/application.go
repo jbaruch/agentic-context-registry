@@ -79,6 +79,10 @@ func NewWindowsApplication(github dependency.GitHub) cli.Application {
 	return cli.ApplicationFunc(func(ctx context.Context, invocation cli.Invocation) (cli.Result, error) {
 		switch invocation.Command {
 		case cli.CommandInstall, cli.CommandUninstall:
+			// A bare uninstall lists what is installed.
+			if invocation.Command == cli.CommandUninstall && invocation.Source == "" {
+				break
+			}
 			if err := checkWindowsSource(invocation); err != nil {
 				return cli.Result{}, err
 			}
@@ -241,7 +245,7 @@ func (application *Application) resolveThenRealize(ctx context.Context, invocati
 		message += "\nWrote " + strings.Join(realized.setupFiles, " and ") + "."
 	}
 	changes := changeCount(realized.Plan)
-	written, removed := splitRemoved(realized.Plan)
+	written, removed, kept := splitRemoved(realized.Plan)
 	if destinations := receiptDestinations("", written); destinations != "" {
 		message += "\n" + destinations
 	}
@@ -252,6 +256,7 @@ func (application *Application) resolveThenRealize(ctx context.Context, invocati
 	if destinations := receiptDestinations(verb, removed); destinations != "" {
 		message += "\n" + destinations
 	}
+	message += keptLine(kept, invocation.DryRun)
 	if realized.RolledBack {
 		message = "Rolled back the interrupted transaction.\n" + message
 	}
@@ -362,7 +367,7 @@ func (application *Application) uninstall(ctx context.Context, invocation cli.In
 	if _, err := dependency.SourceScheme(invocation.Source); err != nil {
 		var invalid *dependency.SourceSchemeError
 		if errors.As(err, &invalid) {
-			return cli.Result{}, &cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Message: invalid.Error(), Cause: err}
+			return cli.Result{}, &cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Message: invalid.Error(), Actionable: true, Cause: err}
 		}
 		return cli.Result{}, realizationError(ctx, err, invocation)
 	}
@@ -463,10 +468,11 @@ func uninstallMessage(result UninstallResult, dryRun, lockOnly bool) string {
 		message += " for " + strings.Join(result.Agents, ", ")
 	}
 	message += "."
-	if destinations := receiptDestinations(verb+" from: ", result.Plan.Operations); destinations != "" {
+	written, gone, kept := splitRemoved(result.Plan)
+	if destinations := receiptDestinations(verb+" from: ", append(written, gone...)); destinations != "" {
 		message += "\n" + destinations
 	}
-	return message
+	return message + keptLine(kept, dryRun)
 }
 
 // realizationNotices converts realization notices for output. A missing
