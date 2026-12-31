@@ -362,7 +362,7 @@ func refusedSelection(conflicts []adapter.SelectionConflict, given string) strin
 // A check that cannot run withholds nothing: the advisory must not fail a command.
 // ctx can share the locked packages between checks.
 func (application *Application) withRealizeRefusals(ctx context.Context, projectDirectory string, stored []string, base func([]string) []adapter.SelectionConflict) func([]string) []adapter.SelectionConflict {
-	ctx = realizeapp.WithSelectionChoice(ctx, nil)
+	ctx = realizeapp.WithRefusalOnly(ctx)
 	return func(agents []string) []adapter.SelectionConflict {
 		conflicts := base(agents)
 		if len(conflicts) != 0 || slices.Equal(setup.Union(agents), setup.Union(stored)) {

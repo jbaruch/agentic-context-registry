@@ -17,6 +17,7 @@ import (
 )
 
 type selectionChoiceKey struct{}
+type refusalOnlyKey struct{}
 type initMigrationKey struct{}
 
 type initMigration struct {
@@ -37,6 +38,12 @@ func WithSelectionChoice(ctx context.Context, ask SelectionChoice) context.Conte
 	return context.WithValue(ctx, selectionChoiceKey{}, ask)
 }
 
+// WithRefusalOnly reports a refusal without asking for or searching
+// alternative selections, for callers that only need to know whether one fits.
+func WithRefusalOnly(ctx context.Context) context.Context {
+	return context.WithValue(WithSelectionChoice(ctx, nil), refusalOnlyKey{}, true)
+}
+
 func checkProjectCapabilities(ctx context.Context, root *os.Root, project *dependency.Project, packages []adapter.Package, command cli.Command) error {
 	ctx = skillSettings(ctx, project.TrackRealized)
 	originalSharing := project.SharedSkills
@@ -50,9 +57,12 @@ func checkProjectCapabilities(ctx context.Context, root *os.Root, project *depen
 		return realizationError(ctx, err, cli.Invocation{Command: command, ProjectDirectory: root.Name()})
 	}
 	if len(refused.Combinations) > 0 {
-		options, err := selectionOptions(ctx, root, *project, packages, refused, originalSharing, command)
-		if err != nil {
-			return realizationError(ctx, err, cli.Invocation{Command: command, ProjectDirectory: root.Name()})
+		var options []SelectionOption
+		if ctx.Value(refusalOnlyKey{}) == nil {
+			options, err = selectionOptions(ctx, root, *project, packages, refused, originalSharing, command)
+			if err != nil {
+				return realizationError(ctx, err, cli.Invocation{Command: command, ProjectDirectory: root.Name()})
+			}
 		}
 		if ask, _ := ctx.Value(selectionChoiceKey{}).(SelectionChoice); ask != nil && len(options) > 0 {
 			option, err := ask(ctx, options, refused.TextMessage())
