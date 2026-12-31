@@ -471,7 +471,7 @@ func TestChangedLocalSuppressesSiblingCommands(t *testing.T) {
 		}
 		plain := strings.TrimSpace(out.String())
 		lines := strings.Split(plain, "\n")
-		if len(lines) < 4 || !strings.Contains(plain, heldSource+" ") || !strings.HasPrefix(lines[0], "github:owner/local: local files changed") || !strings.Contains(lines[1], "also updates packages tracking latest. To repair, run "+cli.ProjectCommand(root, "acr", "install")) {
+		if len(lines) < 4 || !strings.Contains(plain, heldSource+" ") || !strings.HasPrefix(lines[0], "github:owner/local: local files changed") || !strings.Contains(lines[1], "To repair, run "+cli.ProjectCommand(root, "acr", "install")+". This also updates packages tracking latest.") {
 			t.Fatal(plain)
 		}
 		out.Reset()

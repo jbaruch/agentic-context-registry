@@ -683,7 +683,7 @@ func projectNextSteps(project string, state State) dependencyList {
 	if len(problems) > 0 {
 		line := "To repair, run " + cli.ProjectCommand(project, "acr", "install")
 		if latest {
-			line = "This also updates packages tracking latest. " + line
+			line += ". This also updates packages tracking latest."
 		}
 		steps = append(steps, line)
 		if len(steps) > 1 {

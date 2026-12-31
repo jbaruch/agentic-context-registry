@@ -1076,8 +1076,9 @@ func TestListOutdatedMixedLocalRepairs(t *testing.T) {
 					t.Fatal(report)
 				}
 			}
-			_, command, ok := strings.Cut(strings.TrimSpace(advice), "also updates packages tracking latest. To repair, run ")
-			if !ok {
+			_, command, ok := strings.Cut(strings.TrimSpace(advice), "To repair, run ")
+			command, found := strings.CutSuffix(command, ". This also updates packages tracking latest.")
+			if !ok || !found {
 				t.Fatal(report)
 			}
 			var authorize string
