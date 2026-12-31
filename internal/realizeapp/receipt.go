@@ -19,6 +19,34 @@ func agentFileChange(operation realize.Operation) bool {
 		!strings.HasPrefix(path, ".git/") && !strings.HasPrefix(path, ".agents/.")
 }
 
+// receiptItem collapses a path to the item the receipt counts: a skill folder
+// or the file itself.
+func receiptItem(path string) string {
+	parts := strings.Split(path, "/")
+	if i := slices.Index(parts, "skills"); i >= 0 && i+2 < len(parts) {
+		parts = parts[:i+2]
+	}
+	return strings.Join(parts, "/")
+}
+
+// splitRemoved separates operations into those that wrote something and those
+// that left an item gone. A removal that keeps the file's remaining text, or
+// that drops one file from a skill that survives, is a write.
+func splitRemoved(plan realize.Plan) (written, removed []realize.Operation) {
+	surviving := map[string]bool{}
+	for _, target := range plan.NextLedger.Targets {
+		surviving[receiptItem(target.Path)] = true
+	}
+	for _, operation := range plan.Operations {
+		if operation.Kind == realize.OperationRemove && operation.AfterHash == "" && !surviving[receiptItem(operation.Path)] {
+			removed = append(removed, operation)
+		} else {
+			written = append(written, operation)
+		}
+	}
+	return written, removed
+}
+
 // receiptDestinations names the places operations touch: an item count per agent folder
 // and each root file by name after prefix, wrapped to 80 columns. A skill is
 // one item, and a file several packages share is named once. It is empty when
@@ -30,11 +58,7 @@ func receiptDestinations(prefix string, operations []realize.Operation) string {
 		if !agentFileChange(operation) {
 			continue
 		}
-		parts := strings.Split(path, "/")
-		if i := slices.Index(parts, "skills"); i >= 0 && i+2 < len(parts) {
-			parts = parts[:i+2]
-		}
-		items[strings.Join(parts, "/")] = true
+		items[receiptItem(path)] = true
 	}
 	counts := map[string]int{}
 	for item := range items {

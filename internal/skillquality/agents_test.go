@@ -225,7 +225,7 @@ fi
 					wantError = "review_response_invalid"
 				case "invalid answer":
 					stream = header + "\n" + fmt.Sprintf(agent.finish, `"{}"`)
-					wantError = "review_response_invalid"
+					wantError = "To score this skill, run the review again."
 				case "malformed":
 					stream = "{broken\n"
 					wantError = "review_response_invalid"

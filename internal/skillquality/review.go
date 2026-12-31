@@ -253,7 +253,8 @@ type projectRunnerFailure struct{ error }
 func (f projectRunnerFailure) Unwrap() error { return f.error }
 
 func invalidReview(err error) error {
-	return cli.Error{ExitCode: cli.ExitOperational, Code: "review_response_invalid", Cause: err, Actionable: true}.WithMessage("Runner returned no usable review (%s)", err)
+	return adviceRefusal(cli.ExitOperational, "review_response_invalid",
+		fmt.Sprintf("Runner returned no usable review (%s)", err), "To score this skill, run the review again.", err)
 }
 
 func reviewPrompt(lines []string) ([]byte, error) {
