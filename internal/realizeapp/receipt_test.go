@@ -44,17 +44,21 @@ func TestReceiptDestinationsWrapAtEightyColumns(t *testing.T) {
 	}
 }
 
-func TestSplitRemovedKeepsSplicedFilesAndSurvivingSkillsAsWrites(t *testing.T) {
+func TestSplitRemovedNamesOnlyWhatIsGone(t *testing.T) {
 	plan := realize.Plan{
 		Operations: []realize.Operation{
 			{Path: ".claude/skills/gone/SKILL.md", Kind: realize.OperationRemove},
 			{Path: ".claude/skills/kept/helper.sh", Kind: realize.OperationRemove},
 			{Path: "CLAUDE.md", Kind: realize.OperationRemove, AfterHash: "sha256:user-text"},
 			{Path: "AGENTS.md", Kind: realize.OperationRemove},
+			{Path: ".claude/skills/tracked/SKILL.md", Kind: realize.OperationRemove, BeforeHash: "sha256:same", AfterHash: "sha256:same"},
 		},
 		NextLedger: realize.Ledger{Targets: []realize.Target{{Path: ".claude/skills/kept/SKILL.md"}}},
 	}
-	written, removed := splitRemoved(plan)
+	written, removed, kept := splitRemoved(plan)
+	if got, want := keptLine(kept, false), "\nKept (tracked by Git, no longer managed by ACR):\n.claude/ (1 item)"; got != want {
+		t.Errorf("kept = %q, want %q", got, want)
+	}
 	if got, want := receiptDestinations(removed), ".claude/ (1 item), AGENTS.md"; got != want {
 		t.Errorf("removed = %q, want %q", got, want)
 	}

@@ -943,7 +943,7 @@ func TestManualAgentConflictRetry(t *testing.T) {
 		if !interactive || mode == "escape" {
 			args = append(args, "--agent", "claude-code", "--agent", "cursor", "--agent", "grok", "--agent", "copilot")
 		}
-		_, stderr, exit := runSetupCLI(t, app, args...)
+		stdout, stderr, exit := runSetupCLI(t, app, args...)
 		if mode == "escape" {
 			if exit != cli.ExitUsage || !strings.Contains(output.String(), "Which agents should ACR keep?") || !strings.Contains(stderr, "cancelled") || strings.Contains(stderr, "Remove grok:") || len(hashTree(t, root)) != 0 {
 				t.Fatalf("Esc exit %d: %s %s", exit, stderr, &output)
@@ -959,6 +959,9 @@ func TestManualAgentConflictRetry(t *testing.T) {
 		}
 		if exit != 0 {
 			t.Fatalf("exit %d: %s, %s", exit, stderr, &output)
+		}
+		if mode == "edit" && !strings.HasPrefix(stdout, "Replaced codex with claude-code, copilot, cursor.") {
+			t.Fatalf("editing agents did not name the replacement: %s", stdout)
 		}
 		saved := loadedProject(t, root)
 		if !reflect.DeepEqual(saved.Agents, []string{"claude-code", "copilot", "cursor"}) || saved.Freshness != "none" || len(saved.Dependencies) != 1 {

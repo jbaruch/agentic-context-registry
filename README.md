@@ -149,8 +149,7 @@ Installed github:jbaruch/ffa-acr-dogfood v0.9.39 (pinned).
 Dependency state updated in agents.yaml and .agents/registry.lock.
 Applied 58 realization change(s) for claude-code, codex, cursor.
 Wrote .agents/.gitignore and .agents/.acr-applied.json.
-.claude/ (18 items), .codex/ (18 items), .cursor/ (20 items), AGENTS.md,
-CLAUDE.md
+.claude/ (4 items), .codex/ (5 items), .cursor/ (9 items), AGENTS.md, CLAUDE.md
 ```
 
 After, trimmed to one line per kind of file:
@@ -173,8 +172,7 @@ Undo is one command:
 ```text non-executable
 $ acr uninstall jbaruch/ffa-acr-dogfood
 Removed github:jbaruch/ffa-acr-dogfood@v0.9.39 for claude-code, codex, cursor.
-.claude/ (18 items), .codex/ (18 items), .cursor/ (18 items), AGENTS.md,
-CLAUDE.md
+.claude/ (4 items), .codex/ (5 items), .cursor/ (9 items), AGENTS.md, CLAUDE.md
 ```
 
 `CLAUDE.md` is back to your two lines, byte for byte.

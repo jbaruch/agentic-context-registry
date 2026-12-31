@@ -21,22 +21,39 @@ func receiptItem(path string) string {
 	return strings.Join(parts, "/")
 }
 
-// splitRemoved separates operations into those that wrote something and those
-// that left an item gone. A removal that keeps the file's remaining text, or
-// that drops one file from a skill that survives, is a write.
-func splitRemoved(plan realize.Plan) (written, removed []realize.Operation) {
+// splitRemoved separates operations into those that wrote something, those that
+// left an item gone, and tracked files that stay unchanged while ownership ends.
+// A removal that keeps the file's remaining text, or that drops one file from a
+// skill that survives, is a write.
+func splitRemoved(plan realize.Plan) (written, removed, kept []realize.Operation) {
 	surviving := map[string]bool{}
 	for _, target := range plan.NextLedger.Targets {
 		surviving[receiptItem(target.Path)] = true
 	}
 	for _, operation := range plan.Operations {
-		if operation.Kind == realize.OperationRemove && operation.AfterHash == "" && !surviving[receiptItem(operation.Path)] {
+		switch {
+		case operation.Kind == realize.OperationRemove && operation.AfterHash != "" && operation.AfterHash == operation.BeforeHash:
+			kept = append(kept, operation)
+		case operation.Kind == realize.OperationRemove && operation.AfterHash == "" && !surviving[receiptItem(operation.Path)]:
 			removed = append(removed, operation)
-		} else {
+		default:
 			written = append(written, operation)
 		}
 	}
-	return written, removed
+	return written, removed, kept
+}
+
+// keptLine names tracked files that a removal left on disk.
+func keptLine(kept []realize.Operation, dryRun bool) string {
+	destinations := receiptDestinations(kept)
+	if destinations == "" {
+		return ""
+	}
+	verb := "Kept "
+	if dryRun {
+		verb = "Would keep "
+	}
+	return "\n" + verb + "(tracked by Git, no longer managed by ACR):\n" + destinations
 }
 
 // receiptDestinations names the places operations touch: an item count per agent folder

@@ -60,6 +60,8 @@ func (application *Application) initialize(ctx context.Context, invocation cli.I
 		next.Notices = append(next.Notices, application.notRealizedNotice(ctx, invocation.ProjectDirectory, result.Agents))
 	} else if !result.HasLockedPackages {
 		next.Message += "\n" + response.Message
+	} else {
+		next.Message = replacedAgents(result, false) + next.Message
 	}
 	return next, err
 }
