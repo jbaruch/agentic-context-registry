@@ -473,4 +473,13 @@ func TestInstalledGrokOfferSkipsASkillNameCollision(t *testing.T) {
 	if strings.Contains(notice, "--agent grok") || !strings.Contains(notice, `Also installed here: grok (Grok loads both acr__example__one__review and acr__example__two__review as "review"`) {
 		t.Fatalf("check offered a selection realize refuses:\n%s", notice)
 	}
+	// A second agent that does fit must not hide why Grok is left out.
+	writeProjectText(t, bin, "codex", "#!/bin/sh\n")
+	if err := os.Chmod(filepath.Join(bin, "codex"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	notice = project.run(0, "check").stderr
+	if !strings.Contains(notice, "To add codex, run:") || !strings.Contains(notice, "grok (Grok loads both") {
+		t.Fatalf("check left out Grok without a reason:\n%s", notice)
+	}
 }

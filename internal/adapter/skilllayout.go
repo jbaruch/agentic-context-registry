@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -336,18 +338,29 @@ func (layout SkillLayout) LocalNotices(ctx context.Context) []Notice {
 		if len(loadedTrees(readers[agent], layout.written)) != 0 {
 			continue
 		}
-		var switches []string
-		for _, tree := range trees {
-			if setting := switchFor(agent, tree); !slices.Contains(switches, setting) {
-				switches = append(switches, setting)
-			}
-		}
-		name, setting := agentNames[agent], strings.Join(switches, " and ")
-		message := fmt.Sprintf("%s will not load package skills here: this project puts them in %s for everyone, and %s is off on this machine. Turn it on to load them.", name, strings.Join(trees, " and "), setting)
+		from := fmt.Sprintf("this project's skills from %s", strings.Join(trees, " and "))
+		message := fmt.Sprintf("%s will not load %s: its skill import is off. %s", agentNames[agent], from, importFix(agent, trees[0]))
 		if err := problems[agent]; err != nil {
-			message = fmt.Sprintf("%s may not load package skills here: this project puts them in %s for everyone, which %s reads only while %s is on, and that setting could not be read (%v).", name, strings.Join(trees, " and "), name, setting, err)
+			message = fmt.Sprintf("%s may not load %s: ACR could not read its import setting (%v). If skills are missing: %s", agentNames[agent], from, err, importFix(agent, trees[0]))
 		}
 		notices = append(notices, Notice{Code: CodeSkillLayout, Message: message})
 	}
 	return notices
+}
+
+// importFix says how to turn on the user setting that lets agent load tree.
+func importFix(agent, tree string) string {
+	if agent == "cursor" {
+		return `Turn on "Include Third-Party Plugins, Skills, and Other Configs" in Cursor Settings.`
+	}
+	host := strings.TrimSuffix(strings.TrimPrefix(tree, "."), "/skills")
+	key := "GROK_" + strings.ToUpper(host) + "_SKILLS_ENABLED"
+	if _, ok := os.LookupEnv(key); ok {
+		return "Set " + key + "=1."
+	}
+	config := "~/.grok/config.toml"
+	if dir := os.Getenv("GROK_HOME"); dir != "" {
+		config = filepath.Join(dir, "config.toml")
+	}
+	return fmt.Sprintf("Set skills = true under [compat.%s] in %s, unless your organization's requirements.toml turns it off.", host, config)
 }

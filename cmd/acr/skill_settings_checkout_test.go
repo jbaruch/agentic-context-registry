@@ -129,7 +129,7 @@ func committedLayoutFromAnotherMachine(t *testing.T, agents []string, tracked bo
 	if status != "" {
 		t.Fatalf("the second machine changed the committed tree:\n%s", status)
 	}
-	if want := tracked && second != "default"; want != (strings.Contains(notices, "Cursor will not load package skills here") || strings.Contains(notices, "Cursor may not load package skills here")) {
+	if want := tracked && second != "default"; want != (strings.Contains(notices, "Cursor will not load this project's skills from .claude/skills") || strings.Contains(notices, "Cursor may not load this project's skills from .claude/skills")) {
 		t.Fatalf("Cursor settings notice = %v, want %v:\n%s", !want, want, notices)
 	}
 }

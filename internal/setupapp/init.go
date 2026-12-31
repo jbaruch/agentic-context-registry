@@ -316,6 +316,17 @@ func explain(conflict adapter.SelectionConflict) explanation {
 	}
 }
 
+// withReasons lists agents, each withheld one with the short reason it is not added.
+func withReasons(agents []string, withheld []setup.Withheld) string {
+	named := slices.Clone(agents)
+	for i, agent := range agents {
+		if held := slices.IndexFunc(withheld, func(entry setup.Withheld) bool { return entry.Agent == agent }); held >= 0 {
+			named[i] += " (" + explain(withheld[held].Conflict).label + ")"
+		}
+	}
+	return strings.Join(named, ", ")
+}
+
 // withheldNotice names the command that selects a withheld agent: the agent
 // with every selected agent realization accepts beside it, in the layout the
 // notice asks for. --agent replaces the selection, so the notice says which
@@ -478,18 +489,13 @@ func (application *Application) unselectedNotices(ctx context.Context, projectDi
 	if output != cli.OutputJSON {
 		switch {
 		case len(missing) == 0 && len(conflicts) == 0 && len(withheld) != 0:
-			// One line: each agent with the short reason it is not added.
-			named := make([]string, len(omitted))
-			for i, agent := range omitted {
-				named[i] = agent
-				if held := slices.IndexFunc(withheld, func(entry setup.Withheld) bool { return entry.Agent == agent }); held >= 0 {
-					named[i] += " (" + explain(withheld[held].Conflict).label + ")"
-				}
-			}
-			line = "Also installed here: " + strings.Join(named, ", ") + "."
+			line = "Also installed here: " + withReasons(omitted, withheld) + "."
 		case len(missing) == 0 || len(conflicts) != 0:
 			line += " None can be added. For the reasons, run " + cli.ProjectCommand(root, "acr", "check", "--json") + "."
 		default:
+			if len(withheld) != 0 {
+				line = "Also installed here: " + withReasons(omitted, withheld) + "."
+			}
 			line += " To add " + strings.Join(missing, ", ") + ", run:\n" + addCommand + " && " + realizeCommand
 		}
 		return []cli.Notice{{Code: "installed_agent_not_selected", Message: line}}
