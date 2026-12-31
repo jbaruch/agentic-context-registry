@@ -122,6 +122,9 @@ func (planner *Planner) plan(ctx context.Context, projectRoot *os.Root, current,
 	if err != nil {
 		return Plan{}, err
 	}
+	for retired := range retiredCopies(ctx) {
+		delete(gitState.tracked, retired)
+	}
 
 	plan := Plan{NextLedger: Ledger{SchemaVersion: CurrentLedgerSchemaVersion}}
 	var indexed map[string]bool

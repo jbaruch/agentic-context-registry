@@ -864,12 +864,20 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 			}
 		}
 	}
+	// A tracked realization deletes the skill copies it recorded and no longer
+	// writes while they match the record, and leaves staging to the user.
+	retired := map[string]bool{}
+	if tracked && !state.Project.SharedSkills && ownsShared {
+		if err := matchingCopies(root, scoped, retired, realize.SharedSurfaceRoot+"/"); err != nil {
+			return Result{}, err
+		}
+	}
 	if slices.ContainsFunc(packages, func(pkg adapter.Package) bool { return len(pkg.Manifest.Artifacts.Skills) != 0 }) {
 		skills, err := realizedSkillTrees(root, intents, carried)
 		if err != nil {
 			return Result{}, err
 		}
-		if err := refuseStaleSkills(ctx, root, selected, scoped, state.Project.SharedSkills, skillLayout, skills); err != nil {
+		if err := refuseStaleSkills(ctx, root, selected, scoped, state.Project.SharedSkills, tracked, skillLayout, skills, retired); err != nil {
 			return Result{}, err
 		}
 		if tracked {
@@ -893,6 +901,9 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 				}
 			}
 		}
+	}
+	if len(retired) != 0 {
+		ctx = realize.WithRetiredCopies(ctx, retired)
 	}
 	if incompatible == nil && selectedAntigravity && skillLayout.Tree("antigravity") == realize.SharedSurfaceRoot && !(state.Project.SharedSkills && ownsShared) &&
 		slices.ContainsFunc(packages, func(pkg adapter.Package) bool { return len(pkg.Manifest.Artifacts.Skills) != 0 }) {
@@ -921,7 +932,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 	var candidates []realize.Target
 	var paths []string
 	for _, target := range scoped.Targets {
-		if byPath[target.Path] || target.Ownership != realize.OwnershipGenerated ||
+		if byPath[target.Path] || retired[target.Path] || target.Ownership != realize.OwnershipGenerated ||
 			len(target.Entries) != 1 || target.Entries[0].ArtifactKind != realize.ArtifactFile {
 			continue
 		}
@@ -1081,9 +1092,12 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 	}
 	// Auxiliary evidence is journaled with product state, but does not represent
 	// realization drift, a native change, or a reason to restart an agent.
-	var setupFiles []string
+	var setupFiles, removedCopies []string
 	operations := plan.Operations[:0]
 	for _, operation := range plan.Operations {
+		if mode == realize.ModeApply && runErr == nil && retired[operation.Path] && operation.DeletesFile() {
+			removedCopies = append(removedCopies, operation.Path)
+		}
 		if runErr == nil && !state.Project.SharedSkills && strings.HasPrefix(operation.Path, realize.SharedSurfaceRoot+"/") &&
 			operation.Kind == realize.OperationRemove && !operation.DeletesFile() && operation.OwnershipBefore == realize.OwnershipGenerated {
 			command := "git -C " + diagnostic.ShellQuote(projectDirectory) + " --literal-pathspecs rm --cached"
@@ -1099,6 +1113,9 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		}
 	}
 	plan.Operations = operations
+	if len(removedCopies) != 0 {
+		notices = append(notices, adapter.Notice{Code: "retired_skill_copy_removed", Message: "Removed skill copies the current layout no longer writes: " + strings.Join(removedCopies, ", ") + ". Stage the deletions with the other realized files."})
+	}
 	if mode == realize.ModeApply && runErr == nil && receiptProblem != "" && appliedBefore.BeforeExists {
 		notices = append(notices, adapter.Notice{Code: "applied_evidence_unavailable", Message: strings.Join(append([]string{receiptProblem}, receiptAdvice...), "; "), TextMessage: strings.Join(append([]string{receiptProblem}, receiptAdvice...), "\n")})
 	}
@@ -1337,8 +1354,11 @@ func realizedSkillTrees(root *os.Root, intents []realize.Intent, carried realize
 }
 
 // Realization leaves a retired tracked skill file in place. Refuse one that
-// Grok or Cursor would still load beside the skill's current copy.
-func refuseStaleSkills(ctx context.Context, root *os.Root, selected []string, scoped realize.Ledger, sharedSkills bool, layout adapter.SkillLayout, skills map[string][]string) error {
+// Grok or Cursor would still load beside the skill's current copy. A tracked
+// realization instead adds the files of each such skill that still match
+// their record to retired, for the planner to delete, and refuses only an
+// edited copy.
+func refuseStaleSkills(ctx context.Context, root *os.Root, selected []string, scoped realize.Ledger, sharedSkills, trackRealized bool, layout adapter.SkillLayout, skills map[string][]string, retired map[string]bool) error {
 	var retiring []string
 	for _, target := range scoped.Targets {
 		parts := strings.SplitN(target.Path, "/", 3)
@@ -1366,11 +1386,40 @@ func refuseStaleSkills(ctx context.Context, root *os.Root, selected []string, sc
 		return err
 	}
 	retiring = slices.DeleteFunc(retiring, func(filename string) bool { return !tracked[filename] })
+	if trackRealized {
+		retiring = slices.DeleteFunc(retiring, func(descriptor string) bool {
+			if err == nil {
+				err = matchingCopies(root, scoped, retired, path.Dir(descriptor)+"/")
+			}
+			return retired[descriptor]
+		})
+		if err != nil {
+			return err
+		}
+	}
 	if len(retiring) == 0 {
 		return nil
 	}
 	slices.Sort(retiring)
 	return cli.Error{ExitCode: cli.ExitOperational, Code: "realization_failed", Actionable: true}.WithMessage("Extra discovered skills would remain: %s. No native files were written. Remove the listed tracked copies from git or move them outside the discovery roots, then run:\n%s", strings.Join(retiring, ", "), cli.RecoveryCommand(ctx, cli.CommandRealize, selected))
+}
+
+// matchingCopies adds to matching the generated files under prefix whose
+// bytes and mode still match their record.
+func matchingCopies(root *os.Root, scoped realize.Ledger, matching map[string]bool, prefix string) error {
+	for _, target := range scoped.Targets {
+		if target.Ownership != realize.OwnershipGenerated || !strings.HasPrefix(target.Path, prefix) {
+			continue
+		}
+		matches, err := realize.MatchesRecord(root, target)
+		if err != nil {
+			return err
+		}
+		if matches {
+			matching[target.Path] = true
+		}
+	}
+	return nil
 }
 
 // A symlink to the same directory entry follows its replacement on update.

@@ -258,6 +258,16 @@ func VerifyLedgerFiles(projectDirectory string, ledger Ledger) error {
 	return nil
 }
 
+// MatchesRecord reports whether target's file still has the bytes and mode
+// its ledger row records.
+func MatchesRecord(root *os.Root, target Target) (bool, error) {
+	snapshot, err := snapshotFile(root, target.Path)
+	if err != nil {
+		return false, err
+	}
+	return snapshot.exists && snapshot.hash == target.OutputHash && uint32(snapshot.mode.Perm()) == target.Mode, nil
+}
+
 // Open the same regular file that supplied the verified before-state, with
 // the access required by the platform's durability check.
 func openMatchedFileForSync(root *os.Root, filename string, mode os.FileMode, generation fileGeneration, security string) (*os.File, error) {
