@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,6 +17,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jbaruch/agentic-context-registry/internal/adapter"
+	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
 )
 
@@ -496,5 +499,42 @@ func writeCacheFixture(t *testing.T, path string, key archiveKey, payload []byte
 		if err := os.Truncate(path, size); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+// Check mode leaves the archive cache cold, so each capability check would
+// download every locked package again without the shared load.
+func TestCapabilityChecksShareOneLoad(t *testing.T) {
+	repository := Repository{Owner: "owner", Name: "plugin"}
+	archive := packageArchive(t, "1.0.0", "# Expected guidance\n")
+	verified, err := verifyPackageArchive(t.Context(), archive, repository, "", LockedDependency{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ACR_STATE_HOME", t.TempDir())
+	remote := &cacheRemote{archive: archive, authorized: true}
+	resolver := newResolver(remote, &bytes.Buffer{})
+	state := &State{Lock: Lockfile{Dependencies: []LockedDependency{{Source: repository.String(), Commit: strings.Repeat("a", 40), PackageVersion: "1.0.0", ContentHash: verified.ContentHash}}}}
+	root := openCacheTestProject(t, t.TempDir())
+	ctx, release := WithCapabilityPackages(t.Context())
+	var roots []string
+	check := func(_ context.Context, _ *os.Root, _ *Project, packages []adapter.Package, _ cli.Command) error {
+		roots = append(roots, fmt.Sprint(packages[0].Root))
+		_, err := fs.Stat(packages[0].Root, "guidance.md")
+		return err
+	}
+	for range 2 {
+		if err := resolver.CheckCapabilityPackages(ctx, root, state, cli.CommandCheck, check); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if remote.downloads != 1 || roots[0] != roots[1] {
+		t.Fatalf("two checks downloaded %d times from %v, want one shared load", remote.downloads, roots)
+	}
+	if err := release(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(roots[0]); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("release left %s: %v", roots[0], err)
 	}
 }

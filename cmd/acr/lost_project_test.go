@@ -57,7 +57,7 @@ func TestLostAgentsYAMLRefusesWithRestore(t *testing.T) {
 		if tracked {
 			next = "To restore it, run\n" + cli.GitCommand(root, "restore", "--source=HEAD", "--", dependency.ProjectFilename) + "\n"
 		}
-		for _, args := range [][]string{{"install"}, {"check"}, {"list"}, {"init", "--agent", "codex", "--non-interactive"}, {"realize"}, {"update"}, {"outdated"}} {
+		for _, args := range [][]string{{"install"}, {"check"}, {"list"}, {"init", "--agent", "codex", "--non-interactive"}, {"realize"}, {"update"}, {"outdated"}, {"uninstall", "github:example/complete-plugin"}} {
 			_, stderr, code := runACR(t, binary, append(args, "--project", root), environment)
 			want := "acr " + args[0] + ": agents.yaml is missing beside .agents/registry.lock. Nothing was written.\n" + next
 			if code != cli.ExitOperational || !strings.HasSuffix(stderr, want) {

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -385,6 +386,32 @@ func TestNonInteractiveIsNotAcceptance(t *testing.T) {
 	if after := projectTree(t, project); !mapsEqual(before, after) {
 		t.Fatalf("--non-interactive finalized without acceptance; delta: %v", treeDelta(before, after))
 	}
+}
+
+// A Cursor-only consumer has no peer that needs AGENTS.md, so Cursor keeps
+// the rule in its own .mdc file and the report must name that file.
+func TestCursorOnlyFinalizeNamesTheNativeRule(t *testing.T) {
+	project := reviewedConsumer(t)
+	if err := os.RemoveAll(filepath.Join(project, ".claude")); err != nil {
+		t.Fatal(err)
+	}
+	application := reviewedCoexistence(t, project)
+	preview := reviewedPreview(t, application, project)
+	stdout, stderr, exitCode := runCLI(t, application, reviewedArgs(project, "--finalize", "--accept-reviewed-changes", preview.Acceptance.Token)...)
+	if exitCode != cli.ExitSuccess || stderr != "" {
+		t.Fatalf("accepted finalize exit = %d, stderr = %q", exitCode, stderr)
+	}
+	const replacement = ".cursor/rules/acr__example__alpha__always-rule.mdc"
+	readProjectFile(t, project, replacement)
+	for _, record := range decodeAcceptanceEnvelope(t, stdout).Result.Removed {
+		if record.Path == reviewedRuleNative {
+			if record.Replacement != replacement {
+				t.Fatalf("replacement = %q, want %q", record.Replacement, replacement)
+			}
+			return
+		}
+	}
+	t.Fatalf("%s was not removed", reviewedRuleNative)
 }
 
 // TestAcceptedReviewedChangesFinalizeAndStayReported is the accepted cutover:

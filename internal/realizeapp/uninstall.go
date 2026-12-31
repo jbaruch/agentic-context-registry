@@ -119,6 +119,9 @@ func (service *Service) uninstall(ctx context.Context, invocation cli.Invocation
 	// That is fine until the package's generated files are on disk anyway.
 	unrecorded := loadErr == nil && !missingLock && state.Lock.Realization == nil && outputsOnDisk(root, source)
 	if missingLock || unrecorded || loadErr != nil && !dependency.LockMatchesRollbackProject(root) {
+		if errors.Is(loadErr, dependency.ErrMissingProjectWithLock) {
+			return UninstallResult{}, loadErr
+		}
 		if loadErr != nil {
 			state.Project, err = dependency.LoadProject(root.Name())
 			if err != nil {
@@ -269,12 +272,20 @@ func outputsOnDisk(root *os.Root, source string) bool {
 			return nil
 		case entry.IsDir() && (entry.Name() == ".git" || entry.Name() == "node_modules"):
 			return fs.SkipDir
+		case entry.IsDir() && name != "." && isCheckout(root, name):
+			return fs.SkipDir
 		case strings.HasPrefix(entry.Name(), prefix) || compacted(entry.Name()):
 			return found
 		}
 		return nil
 	})
 	return errors.Is(err, found)
+}
+
+// isCheckout reports a nested clone or worktree, whose files are its own.
+func isCheckout(root *os.Root, directory string) bool {
+	_, err := root.Lstat(directory + "/.git")
+	return err == nil
 }
 
 // committedLock reports whether HEAD holds a lock that agrees with agents.yaml
