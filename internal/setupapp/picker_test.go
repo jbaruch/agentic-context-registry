@@ -120,7 +120,7 @@ func TestFirstPickerInitNamesInstall(t *testing.T) {
 	if !strings.Contains(frames.String(), "Enter save and apply") {
 		t.Errorf("missing final action: %s", &frames)
 	}
-	if exit != 0 || !strings.Contains(out, "acr install --project '"+root+"' SOURCE") {
+	if exit != 0 || !strings.Contains(out, "acr install OWNER/REPO --dry-run --project '"+root+"'") {
 		t.Fatalf("exit %d: %s %s", exit, out, stderr)
 	}
 }
@@ -477,7 +477,8 @@ func TestPickerHangup(t *testing.T) {
 	defer cancel()
 	root := t.TempDir()
 	_, stderr, exit := runSetupCLIContext(t, ctx, installedApplication(succeeding(), p, nil), "init", "--project", root)
-	if !strings.Contains(screen.String(), "Esc") || strings.Count(stderr, "\n") != 1 {
+	// The cancellation names the init command on its own line.
+	if !strings.Contains(screen.String(), "Esc") || strings.Count(stderr, "\n") != 2 || !strings.HasSuffix(stderr, "\nacr init --project '"+root+"'\n") {
 		t.Fatalf("hangup at %q: %q", &screen, stderr)
 	}
 	if ctx.Err() != nil || exit != cli.ExitUsage || !strings.Contains(stderr, "cancelled") || len(hashTree(t, root)) != 0 {

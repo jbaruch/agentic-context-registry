@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
 )
@@ -39,7 +40,7 @@ func TestInitWritesTheLockRuleForItsPolicy(t *testing.T) {
 	project := newLockPolicyProject(t)
 
 	run := project.run(0, "init", "--agent", "codex", "--freshness", "outdated", "--non-interactive")
-	if run.stderr != "" || !strings.HasSuffix(strings.TrimSpace(run.stdout), " SOURCE") {
+	if run.stderr != "" || !strings.HasSuffix(strings.TrimSpace(run.stdout), cli.ProjectCommand(project.root, "acr", "install", "OWNER/REPO", "--dry-run")) {
 		t.Fatalf("init reported: %s %s", run.stdout, run.stderr)
 	}
 	if got := readProjectFile(t, project, ".agents/.gitignore"); got != lockCommitBlock {

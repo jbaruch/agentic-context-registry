@@ -410,10 +410,9 @@ func writeFile(t *testing.T, path, content string) {
 	}
 }
 
-// Grok runs Claude Code's or Cursor's copy of the built-in update check, so
-// only a selection without either, or a project where Grok runs no hooks,
-// reports that Grok goes without it. JSON keeps the original message.
-func TestFreshnessSkipNoticeOnlyWhenGrokMissesTheCheck(t *testing.T) {
+// Grok ignores session-start output, including from a companion's copy of the
+// built-in update check, so every selection reports the skip.
+func TestFreshnessSkipNoticeWithEveryCompanion(t *testing.T) {
 	root := ""
 	checkout := Adapter{GitPrefix: &root}
 	freshness := adapter.Package{Source: "github:jbaruch/agentic-context-registry", Manifest: manifest.Manifest{Artifacts: manifest.Artifacts{Hooks: []manifest.HookArtifact{{
@@ -422,25 +421,18 @@ func TestFreshnessSkipNoticeOnlyWhenGrokMissesTheCheck(t *testing.T) {
 	for _, test := range []struct {
 		name     string
 		adapters []adapter.Adapter
-		text     string
 	}{
-		{"with Claude Code", []adapter.Adapter{checkout, claudecode.Adapter{}}, ""},
-		{"with Cursor", []adapter.Adapter{checkout, cursor.Adapter{}}, ""},
-		{"alone", []adapter.Adapter{checkout}, "Grok checks for package updates at session start only when Claude Code or Cursor is also selected."},
-		{"outside a checkout", []adapter.Adapter{Adapter{}, claudecode.Adapter{}}, "Grok runs no project hooks here, so it will not check for package updates at session start."},
+		{"with Claude Code", []adapter.Adapter{checkout, claudecode.Adapter{}}},
+		{"with Cursor", []adapter.Adapter{checkout, cursor.Adapter{}}},
+		{"alone", []adapter.Adapter{checkout}},
+		{"outside a checkout", []adapter.Adapter{Adapter{}, claudecode.Adapter{}}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			notices, err := adapter.CheckCapabilities(test.adapters, []adapter.Package{freshness})
 			if err != nil {
 				t.Fatal(err)
 			}
-			if test.text == "" {
-				if len(notices) != 0 {
-					t.Fatalf("notices = %+v, want none", notices)
-				}
-				return
-			}
-			if len(notices) != 1 || notices[0].Code != adapter.CodeHookSkipped || notices[0].TextMessage != test.text ||
+			if len(notices) != 1 || notices[0].Code != adapter.CodeHookSkipped ||
 				!strings.HasPrefix(notices[0].Message, `Grok skipped github:jbaruch/agentic-context-registry hook "freshness-session-start"`) {
 				t.Fatalf("notices = %+v", notices)
 			}

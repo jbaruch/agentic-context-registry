@@ -12,6 +12,7 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/adapter/claudecode"
 	"github.com/jbaruch/agentic-context-registry/internal/adapter/codex"
+	"github.com/jbaruch/agentic-context-registry/internal/adapter/copilot"
 	"github.com/jbaruch/agentic-context-registry/internal/adapter/cursor"
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 	"github.com/jbaruch/agentic-context-registry/internal/preserve"
@@ -24,6 +25,12 @@ func TestAllAgentsGolden(t *testing.T) {
 
 func TestFreshnessSessionStartGolden(t *testing.T) {
 	runNativeGoldenMatrix(t, "freshness-session-start")
+	t.Run("copilot", func(t *testing.T) {
+		fixture := filepath.Join("testdata", "freshness-session-start")
+		native := copilot.New()
+		native.GitRoot = true
+		RunGoldenFixture(t, fixture, filepath.Join(fixture, "want", "copilot"), native, preserve.NewCompiler())
+	})
 }
 
 func TestSharedFilesImportGolden(t *testing.T) {

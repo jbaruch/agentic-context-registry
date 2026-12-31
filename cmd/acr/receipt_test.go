@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/jbaruch/agentic-context-registry/internal/cli"
 )
 
 // receiptProject is a journey project whose path has a space and an apostrophe,
@@ -199,9 +201,9 @@ func TestReceiptSeparatesRemovedDestinations(t *testing.T) {
 	}
 }
 
-// Grok runs no update check of its own. The run that first realizes the
-// selection says so once, in plain words; later commands keep it in JSON
-// only, and a companion that gives Grok the check silences it.
+// Grok shows no session-start result. Init, check and the run that first
+// realizes the selection each say so once with the acr outdated command;
+// other commands keep it in JSON only, and a companion does not change it.
 func TestGrokUpdateCheckNoticeOnlyAtSetup(t *testing.T) {
 	github := newJourneyGitHub(t)
 	alpha := newJourneyPackage(t, "example/alpha", "1.0.0")
@@ -212,13 +214,13 @@ func TestGrokUpdateCheckNoticeOnlyAtSetup(t *testing.T) {
 	if out, err := exec.Command("git", "-C", project.root, "init", "-q").CombinedOutput(); err != nil {
 		t.Fatalf("git init: %s: %v", out, err)
 	}
-	const line = "adapter_hook_skipped: Grok checks for package updates at session start only when Claude Code or Cursor is also selected.\n"
-	project.run(0, "init", "--agent", "codex", "--agent", "grok", "--freshness", "outdated", "--non-interactive")
-	setup := project.run(0, "install", alpha.source, "--non-interactive").stderr
-	if strings.Count(setup, line) != 1 || strings.Contains(setup, "agentic-context-registry") {
-		t.Errorf("the first realization should say once what Grok lacks:\n%s", setup)
+	line := "adapter_hook_skipped: Grok cannot show freshness results at session start. To check, run:\n" + cli.ProjectCommand(project.root, "acr", "outdated") + "\n"
+	for _, args := range [][]string{{"init", "--agent", "codex", "--agent", "grok", "--freshness", "outdated", "--non-interactive"}, {"install", alpha.source, "--non-interactive"}, {"check"}} {
+		if out := project.run(0, args...).stderr; strings.Count(out, line) != 1 || strings.Count(out, "adapter_hook_skipped") != 1 {
+			t.Errorf("acr %v should say once how to check:\n%s", args, out)
+		}
 	}
-	for _, args := range [][]string{{"install", beta.source, "--non-interactive"}, {"install", alpha.source, "--non-interactive"}, {"check"}, {"realize"}, {"uninstall", beta.source, "--non-interactive"}} {
+	for _, args := range [][]string{{"install", beta.source, "--non-interactive"}, {"install", alpha.source, "--non-interactive"}, {"realize"}, {"uninstall", beta.source, "--non-interactive"}} {
 		if out := project.run(0, args...).stderr; strings.Contains(out, "adapter_hook_skipped") {
 			t.Errorf("acr %v repeated the Grok notice:\n%s", args, out)
 		}
@@ -227,30 +229,25 @@ func TestGrokUpdateCheckNoticeOnlyAtSetup(t *testing.T) {
 		t.Errorf("check --json dropped the notice:\n%s", out)
 	}
 	project.run(0, "init", "--agent", "claude-code", "--agent", "grok", "--non-interactive")
-	if out := project.run(0, "realize", "--json").stdout; strings.Contains(out, "adapter_hook_skipped") {
-		t.Errorf("Grok runs Claude Code's update check, yet realize reported it missing:\n%s", out)
+	if out := project.run(0, "realize", "--json").stdout; !strings.Contains(out, `Grok skipped github:jbaruch/agentic-context-registry hook \"freshness-session-start\"`) {
+		t.Errorf("Grok ignores Claude Code's session-start output, yet realize dropped the notice:\n%s", out)
 	}
 }
 
-// Setup without packages still looks for the Git checkout, so it calls Grok
-// and Copilot hookless only outside one.
+// Setup without packages still looks for the Git checkout, so Copilot gets
+// the acr outdated advice only outside one.
 func TestBareSetupFindsGitCheckout(t *testing.T) {
-	for _, test := range []struct{ companion, agent, name string }{
-		{"claude-code", "grok", "Grok"},
-		{"cursor", "copilot", "Copilot"},
-	} {
-		for _, checkout := range []bool{true, false} {
-			project := newJourneyProject(t, newJourneyGitHub(t))
-			if checkout {
-				if out, err := exec.Command("git", "-C", project.root, "init", "-q").CombinedOutput(); err != nil {
-					t.Fatalf("git init: %s: %v", out, err)
-				}
+	for _, checkout := range []bool{true, false} {
+		project := newJourneyProject(t, newJourneyGitHub(t))
+		if checkout {
+			if out, err := exec.Command("git", "-C", project.root, "init", "-q").CombinedOutput(); err != nil {
+				t.Fatalf("git init: %s: %v", out, err)
 			}
-			project.run(0, "init", "--agent", test.companion, "--agent", test.agent, "--freshness", "outdated", "--non-interactive")
-			out := project.run(0, "realize").stderr
-			if strings.Contains(out, test.name+" runs no project hooks here") == checkout {
-				t.Errorf("%s, Git checkout %v:\n%s", test.name, checkout, out)
-			}
+		}
+		project.run(0, "init", "--agent", "cursor", "--agent", "copilot", "--freshness", "outdated", "--non-interactive")
+		out := project.run(0, "realize").stderr
+		if strings.Contains(out, "Copilot cannot show freshness results") == checkout {
+			t.Errorf("Git checkout %v:\n%s", checkout, out)
 		}
 	}
 }

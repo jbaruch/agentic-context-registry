@@ -12,7 +12,7 @@ import (
 
 const (
 	adapterID      = "copilot"
-	adapterVersion = "1.0.0"
+	adapterVersion = "1.0.1"
 	// SkillsRoot is Copilot's own skill tree.
 	SkillsRoot = ".github/skills"
 )

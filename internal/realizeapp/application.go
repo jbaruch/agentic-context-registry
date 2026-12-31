@@ -186,7 +186,7 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 	if result.RolledBack {
 		message = rollbackMessage + "\n" + message
 	}
-	return cli.Result{Message: message, Value: result, PackageContents: result.PackageContents, Notices: realizationNotices(invocation, result.Notices, mode == realize.ModeApply && !result.Plan.HasChanges(), mode == realize.ModeApply && (cli.IsInit(ctx) || result.first))}, nil
+	return cli.Result{Message: message, Value: result, PackageContents: result.PackageContents, Notices: realizationNotices(invocation, result.Notices, mode == realize.ModeApply && !result.Plan.HasChanges(), mode == realize.ModeApply && result.first && !cli.IsInit(ctx))}, nil
 }
 
 // resolveThenRealize runs the dependency step, which writes agents.yaml and
@@ -292,7 +292,13 @@ func (application *Application) resolveThenRealize(ctx context.Context, invocati
 	if realized.RolledBack {
 		message = "Rolled back the interrupted transaction.\n" + message
 	}
-	result.Notices = mergeNotices(result.Notices, realizationNotices(invocation, realized.Notices, mode == realize.ModeApply && !change.Changed && !realized.Plan.HasChanges(), invocation.ChooseInstallSetup != nil || invocation.AddingInstallAgents || realized.first))
+	setup := invocation.ChooseInstallSetup != nil || invocation.AddingInstallAgents || realized.first
+	notices := realized.Notices
+	if setup && !configureUpdate && !cli.IsInit(ctx) {
+		// Only the update path passed the invocation to the engine for advice.
+		notices = freshnessAdvice(ctx, invocation, notices, realized.Agents, realized.copilotRoot)
+	}
+	result.Notices = mergeNotices(result.Notices, realizationNotices(invocation, notices, mode == realize.ModeApply && !change.Changed && !realized.Plan.HasChanges(), setup))
 	realized.Notices = nil
 	result.PackageContents = realized.PackageContents
 	if invocation.Command != cli.CommandResume {
@@ -447,7 +453,7 @@ func (application *Application) uninstall(ctx context.Context, invocation cli.In
 		Notices:         realizationNotices(invocation, result.Notices, false, false),
 	}
 	if invocation.Output != cli.OutputJSON {
-		response.Message = uninstallMessage(result, cli.RecoveryProject(ctx, invocation.ProjectDirectory), invocation.DryRun, invocation.LockOnly)
+		response.Message = uninstallMessage(ctx, result, cli.RecoveryProject(ctx, invocation.ProjectDirectory), invocation.DryRun, invocation.LockOnly)
 	}
 	return response, nil
 }
@@ -499,7 +505,7 @@ func uninstallError(ctx context.Context, err error, invocation cli.Invocation) e
 // uninstallMessage names the removed release, the agents it covered and where
 // it removed native files. Under --lock-only nothing was realized, so it names
 // the files still holding the package's output and the follow-up instead.
-func uninstallMessage(result UninstallResult, projectDirectory string, dryRun, lockOnly bool) string {
+func uninstallMessage(ctx context.Context, result UninstallResult, projectDirectory string, dryRun, lockOnly bool) string {
 	removed := result.Source
 	if result.Removed != nil {
 		removed += "@" + result.Removed.Reference()
@@ -532,7 +538,12 @@ func uninstallMessage(result UninstallResult, projectDirectory string, dryRun, l
 		if result.hooks {
 			hooks = "Registered hooks can still run."
 		}
-		message += fmt.Sprintf("\n%d generated %s still on disk. %s To remove them, run\n%s", result.outputs, plural(result.outputs, "file is", "files are"), hooks, cli.AgentProjectCommand(projectDirectory, result.unselected, "realize"))
+		cleanup := cli.AgentProjectCommand(projectDirectory, result.unselected, "realize")
+		if dryRun {
+			// Realization removes the package only after the uninstall itself runs.
+			cleanup = cli.ApplyRecoveryCommand(ctx, projectDirectory, cli.CommandUninstall, nil) + " && " + cleanup
+		}
+		message += fmt.Sprintf("\n%d generated %s still on disk. %s To remove them, run\n%s", result.outputs, plural(result.outputs, "file is", "files are"), hooks, cleanup)
 	case !lockOnly:
 		if destinations := receiptDestinations(verb+" from: ", result.Plan.Operations); destinations != "" {
 			message += "\n" + destinations
