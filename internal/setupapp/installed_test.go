@@ -875,7 +875,7 @@ func TestInstallEnablesSharingWithoutAsking(t *testing.T) {
 	prompt := &recordingPrompter{interactive: true}
 	app := NewApplication(realizeapp.NewApplication(nil), prompt, machineWith(), unreachableGitHub{})
 	_, stderr, code := runSetupCLI(t, app, "install", "--project", root, "file:"+source)
-	if _, asked := prompt.question("shared-skills"); asked || code != 0 || !loadedProject(t, root).SharedSkills || strings.Count(stderr, "shared_skills_enabled") != 1 {
+	if code != 0 || !loadedProject(t, root).SharedSkills || strings.Count(stderr, "shared_skills_enabled") != 1 {
 		t.Fatalf("install: exit %d, questions %+v: %s", code, prompt.asked, stderr)
 	}
 }
@@ -919,7 +919,7 @@ func TestInitAddingAntigravityEnablesSharing(t *testing.T) {
 		t.Fatal(stderr)
 	}
 	_, stderr, code := runSetupCLI(t, app, "init", "--project", root, "--agent", "codex", "--agent", "antigravity", "--non-interactive")
-	if _, asked := prompt.question("shared-skills"); asked || code != 0 || !loadedProject(t, root).SharedSkills || strings.Count(stderr, "shared_skills_enabled") != 1 {
+	if code != 0 || !loadedProject(t, root).SharedSkills || strings.Count(stderr, "shared_skills_enabled") != 1 {
 		t.Fatalf("init: exit %d, questions %+v: %s", code, prompt.asked, stderr)
 	}
 }
@@ -1060,12 +1060,10 @@ func TestInitWithoutSkills(t *testing.T) {
 	for _, agent := range setup.SupportedAgents() {
 		t.Run(agent, func(t *testing.T) {
 			root := t.TempDir()
-			prompt := &recordingPrompter{interactive: true, answers: map[string]Answer{
-				"shared-skills": {Values: []string{"no"}},
-			}}
+			prompt := &recordingPrompter{interactive: true}
 			app := NewApplication(realizeapp.NewApplication(nil), prompt, machineWith(), unreachableGitHub{})
 			_, stderr, code := runSetupCLI(t, app, "init", "--project", root, "--agent", agent, "--freshness", "none")
-			if _, asked := prompt.question("shared-skills"); asked || code != 0 || loadedProject(t, root).SharedSkills {
+			if code != 0 || loadedProject(t, root).SharedSkills {
 				t.Fatalf("questions %+v, exit %d: %s", prompt.asked, code, stderr)
 			}
 		})
@@ -1098,7 +1096,7 @@ func TestAntigravitySharingRecovery(t *testing.T) {
 				t.Fatalf("git init: %s: %v", out, err)
 			}
 			prompt := &recordingPrompter{interactive: true, answers: map[string]Answer{
-				"agents": {Values: []string{"antigravity"}}, "shared-skills": {Values: []string{"yes"}},
+				"agents": {Values: []string{"antigravity"}},
 			}}
 			app := NewApplication(realizeapp.NewApplication(nil), prompt, machineWith("agy"), unreachableGitHub{})
 			run := func(args ...string) (string, int) {
@@ -1234,14 +1232,6 @@ func TestSelectionConflictMatrix(t *testing.T) {
 						}
 					}
 					_, msg, code := runSetupCLI(t, app, args...)
-					if code == cli.ExitUsage && strings.Contains(msg, "Antigravity needs sharedSkills enabled") {
-						_, retry, found := strings.Cut(msg, "run\n")
-						if !found {
-							t.Fatal(msg)
-						}
-						line, _, _ := strings.Cut(retry, "\n")
-						_, msg, code = runSetupCLI(t, app, printedSetupArgs(t, project, line)...)
-					}
 					conflicts := layout.Conflicts(requested)
 					if (code == 0) != (len(conflicts) == 0) {
 						t.Fatalf("selection %v: conflicts %v, exit %d: %s", requested, conflicts, code, msg)
