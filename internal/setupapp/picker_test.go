@@ -507,6 +507,20 @@ func TestPickerInputEndsDuringSelection(t *testing.T) {
 	}
 }
 
+func TestPickerReportsUnexpectedReadFailure(t *testing.T) {
+	t.Parallel()
+	var screen bytes.Buffer
+	p := keyPrompt("", &screen)
+	p.ask = func(_ context.Context, q Question) (Answer, error) {
+		return p.selectKeys(q, testPickerSize, func() (byte, error) { return 0, unix.EBADF })
+	}
+	root := t.TempDir()
+	_, stderr, exit := runSetupCLI(t, installedApplication(succeeding(), p, nil), "init", "--project", root)
+	if exit != cli.ExitOperational || strings.Contains(stderr, "cancelled") || !strings.Contains(stderr, `"agents"`) || !strings.Contains(stderr, unix.EBADF.Error()) || !strings.Contains(stderr, "--non-interactive") || len(hashTree(t, root)) != 0 {
+		t.Fatalf("exit %d: %s, files %v", exit, stderr, hashTree(t, root))
+	}
+}
+
 func TestEmptyEnterKeepsControls(t *testing.T) {
 	t.Parallel()
 	var frames []string

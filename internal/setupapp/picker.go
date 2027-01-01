@@ -6,12 +6,16 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
+	"io"
 	"os"
 	"slices"
 	"strings"
 	"unicode/utf8"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 )
 
 func (p *TerminalPrompter) enablePicker(reader any, term string) {
@@ -125,6 +129,9 @@ func (p *TerminalPrompter) selectKeys(q Question, size func() unix.Winsize, read
 			if prefix, e := read(); e == nil && (prefix == '[' || prefix == 'O') {
 				key, err = read()
 			}
+		}
+		if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, unix.EIO) && !errors.Is(err, unix.ENXIO) && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+			return Answer{}, diagnostic.WithAdvice(fmt.Errorf("read the answer to %q: %w", q.ID, err), "rerun with --non-interactive and pass the selection as flags")
 		}
 		if err != nil || key == 3 || key == 4 || (active && key == 27) {
 			return Answer{Cancelled: true}, nil
