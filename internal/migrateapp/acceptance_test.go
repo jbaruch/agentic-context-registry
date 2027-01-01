@@ -329,6 +329,9 @@ func TestLossyDriftedRuleBlocksFinalization(t *testing.T) {
 		if !strings.Contains(ruleRemedies["effective-diff"], "reconcile the difference") {
 			t.Errorf("JSON %s rule effective-diff does not advise reconciliation", phase)
 		}
+		if phase == "preview" && !strings.Contains(skillRemedy, "--map") {
+			t.Errorf("acceptance loses the mapping: %s", skillRemedy)
+		}
 		if (phase == "preview" && !strings.Contains(skillRemedy, tokenFlag)) || (phase == "replay" && skillRemedy != "") {
 			t.Errorf("JSON %s skill remedy = %q, want token guidance only before replay", phase, skillRemedy)
 		}
@@ -533,6 +536,11 @@ func TestStaleAcceptanceIsRefused(t *testing.T) {
 			report := decodeAcceptanceEnvelope(t, stderr).Result
 			if !blockerCodeSet(*report)["acceptance-stale"] || len(report.AcceptedChanges) != 0 {
 				t.Fatalf("stale acceptance: blockers=%+v accepted=%+v", report.Blockers, report.AcceptedChanges)
+			}
+			for _, blocker := range report.Blockers {
+				if blocker.Code == "acceptance-stale" && !strings.Contains(blocker.Remedy, "--map") {
+					t.Errorf("retry loses the mapping: %s", blocker.Remedy)
+				}
 			}
 			if tc.noOffer && report.Acceptance != nil {
 				t.Fatalf("equivalent project offered acceptance: %+v", report.Acceptance)

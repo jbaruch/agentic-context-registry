@@ -89,7 +89,7 @@ func coverageBlockers(projectDirectory string, inventory migrate.Report, diffs [
 		const cause = "ACR's realization differs from Tessl's for this artifact"
 		remedy := "reconcile the difference before finalizing"
 		if reviewable.Covers(diff.Package, diff.Kind, diff.ID) {
-			remedy += ", or accept the reviewed change with '" + migrationCommand(projectDirectory, "--finalize", "--accept-reviewed-changes", "<token>") + "' using the token this report's acceptance block carries"
+			remedy += ", or accept the reviewed change with '" + migrationCommand(projectDirectory, "--finalize", "--accept-reviewed-changes", "<token>") + "' using the token from this report's acceptance block and repeating your original --map options"
 		}
 		blockers = append(blockers, migrate.Blocker{
 			Code: blockerEffectiveDiff, Kind: diff.Kind, ID: diff.Package + "/" + diff.Kind + "/" + diff.ID, Detail: diff.Reason,
@@ -104,10 +104,10 @@ func coverageBlockers(projectDirectory string, inventory migrate.Report, diffs [
 // project has nothing to accept and any token supplied against it is stale.
 func staleAcceptanceBlocker(projectDirectory string, offered migrate.Acceptance) migrate.Blocker {
 	detail := "the reviewed evidence changed after this token was issued"
-	remedy := "re-run '" + migrationCommand(projectDirectory, "--finalize", "--dry-run") + "' to review the current changes, then pass the acceptance token it reports to --accept-reviewed-changes"
+	remedy := "re-run '" + migrationCommand(projectDirectory, "--finalize", "--dry-run") + "' with your original --map options to review the current changes, then repeat those options with the new --accept-reviewed-changes token"
 	if offered.Token == "" {
 		detail = "this project has no reviewed difference to accept"
-		remedy = "rerun " + migrationCommand(projectDirectory, "--finalize") + " without --accept-reviewed-changes; this project has no reviewed difference to accept"
+		remedy = "rerun " + migrationCommand(projectDirectory, "--finalize") + " with your original --map options and without --accept-reviewed-changes; this project has no reviewed difference to accept"
 	}
 	return migrate.Blocker{
 		Code: blockerAcceptanceStale, Detail: detail,
