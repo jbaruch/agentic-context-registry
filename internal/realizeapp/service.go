@@ -1398,7 +1398,13 @@ func refuseStaleSkills(ctx context.Context, root *os.Root, selected []string, sc
 	if len(retiring) == 0 {
 		return nil
 	}
-	tracked, err := realize.RootTrackedPaths(ctx, root, retiring)
+	// Every recorded file of the skill must leave the index before realize can
+	// delete the copy. Other files in the folder belong to the team.
+	recorded := map[string]bool{}
+	for _, descriptor := range retiring {
+		retireCopies(scoped, recorded, path.Dir(descriptor)+"/")
+	}
+	tracked, err := realize.RootTrackedPaths(ctx, root, slices.Collect(maps.Keys(recorded)))
 	if err != nil {
 		return err
 	}
@@ -1406,15 +1412,16 @@ func refuseStaleSkills(ctx context.Context, root *os.Root, selected []string, sc
 	if len(retiring) == 0 {
 		return nil
 	}
-	// Every file of the skill must leave the index before realize can delete the copy.
 	project := cli.RecoveryProject(ctx, root.Name())
-	command := "git -C " + diagnostic.ShellQuote(project) + " --literal-pathspecs rm -r -q --cached --"
+	command := "git -C " + diagnostic.ShellQuote(project) + " --literal-pathspecs rm -q --cached --"
 	for i, descriptor := range retiring {
 		retiring[i] = path.Dir(descriptor)
 	}
 	slices.Sort(retiring)
-	for _, folder := range retiring {
-		command += " " + diagnostic.ShellQuote(folder)
+	for _, filename := range slices.Sorted(maps.Keys(tracked)) {
+		if tracked[filename] && slices.ContainsFunc(retiring, func(folder string) bool { return strings.HasPrefix(filename, folder+"/") }) {
+			command += " " + diagnostic.ShellQuote(filename)
+		}
 	}
 	return cli.Error{ExitCode: cli.ExitOperational, Code: "realization_failed", Actionable: true}.WithMessage("Git tracks old skill copies that an agent would load twice: %s. Nothing was changed. To stop tracking them and let ACR remove them, run:\n%s && %s", strings.Join(retiring, ", "), command, cli.RecoveryCommand(ctx, cli.CommandRealize, selected))
 }

@@ -1229,7 +1229,9 @@ func TestGrokRefusesRetainedTrackedSkill(t *testing.T) {
 		t.Fatal(err)
 	}
 	const retained = ".claude/skills/acr__example__first__skill0/SKILL.md"
-	if output, err := exec.Command("git", "-C", root, "add", "-f", retained).CombinedOutput(); err != nil {
+	notes := filepath.Join(filepath.Dir(retained), "NOTES.md")
+	writeFixture(t, filepath.Join(root, notes), []byte("team notes\n"), 0644)
+	if output, err := exec.Command("git", "-C", root, "add", "-f", retained, notes).CombinedOutput(); err != nil {
 		t.Fatalf("git add: %v: %s", err, output)
 	}
 	state, err := dependency.LoadState(root)
@@ -1246,13 +1248,20 @@ func TestGrokRefusesRetainedTrackedSkill(t *testing.T) {
 			t.Fatalf("%s kept a tracked copy Grok loads: %v", mode, err)
 		}
 	}
-	if output, err := exec.Command("git", "-C", root, "rm", "-q", "--cached", retained).CombinedOutput(); err != nil {
-		t.Fatalf("git rm: %v: %s", err, output)
+	// Follow the printed recovery; it must keep the team's own file tracked.
+	_, recovery, _ := strings.Cut(err.Error(), " run:; ")
+	recovery, _, _ = strings.Cut(recovery, " && ")
+	if output, err := exec.Command("sh", "-c", recovery).CombinedOutput(); err != nil {
+		t.Fatalf("%s: %v: %s", recovery, err, output)
+	}
+	if output, err := exec.Command("git", "-C", root, "ls-files", "--", notes).Output(); err != nil || strings.TrimSpace(string(output)) != notes {
+		t.Fatalf("recovery %q untracked %s: %v %q", recovery, notes, err, output)
 	}
 	if _, err = service.Run(isolatedSkillContext(t), root, nil, realize.ModeApply); err != nil {
 		t.Fatal(err)
 	}
 	requireExists(t, root, false, retained)
+	requireExists(t, root, true, notes)
 }
 
 func TestGrokRenamedSkillAfterLockChange(t *testing.T) {
