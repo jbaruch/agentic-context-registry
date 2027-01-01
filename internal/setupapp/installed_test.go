@@ -260,6 +260,10 @@ func TestAgentAllRefusesAKnownConflictBeforeWriting(t *testing.T) {
 			command: []string{"init"}, project: []string{"claude-code", "cursor", "grok"},
 			want: []string{"--agent all would select claude-code, cursor, grok", "Grok would load the same package skill", "Remove grok: acr init --agent claude-code --agent cursor"},
 		},
+		"init, no single removal fits": {
+			command: []string{"init"}, project: []string{"antigravity", "claude-code", "codex", "cursor", "grok"},
+			want: []string{"--agent all would select antigravity, claude-code, codex, cursor, grok", "Name the agents instead.\nRetry with: acr init --agent antigravity --agent claude-code --agent codex --shared-skills"},
+		},
 	}
 	for name, test := range tests {
 		test := test
