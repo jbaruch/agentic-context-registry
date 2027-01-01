@@ -145,6 +145,17 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 		return changeOutput(invocation, result, notices), nil
 	case cli.CommandResume:
 		result, err := application.service.Resume(ctx, invocation.ProjectDirectory, invocation.Source, invocation.DryRun)
+		var notHeld *NotHeldError
+		if errors.As(err, &notHeld) {
+			tracks := "is pinned to " + diagnostic.Escape(notHeld.Requested)
+			switch notHeld.Requested {
+			case "latest":
+				tracks = "tracks latest"
+			case RequestedLocal:
+				tracks = "follows its local directory"
+			}
+			return cli.Result{Message: fmt.Sprintf("%s has no rollback hold, so there is nothing to resume. It %s. Nothing was written.", diagnostic.Escape(notHeld.Source), tracks), Value: ChangeResult{Dependencies: notHeld.Dependencies}}, nil
+		}
 		if err != nil {
 			return cli.Result{}, changeFailure(ctx, invocation, err)
 		}
@@ -260,11 +271,11 @@ func dependencyError(err error) *cli.Error {
 	// ParseSource refuses a source the caller typed on install, update, and
 	// resume. That is usage. A SourceSchemeError is not this type: stored state
 	// and an installed plugin manifest stay operational, and uninstall classifies
-	// the argument at its own boundary. Guidance and the install local-directory
-	// hint are appended by the runner.
+	// the argument at its own boundary. The runner replaces a bare name's message
+	// with the local-directory hint.
 	var invalid *invalidSourceError
 	if errors.As(err, &invalid) {
-		return &cli.Error{TextMessage: diagnostic.AdviceText(err), ExitCode: cli.ExitUsage, Code: "usage", Message: message, Cause: err}
+		return &cli.Error{TextMessage: diagnostic.AdviceText(err), ExitCode: cli.ExitUsage, Code: "usage", Message: message, Cause: err, Actionable: true}
 	}
 	return &cli.Error{ExitCode: cli.ExitOperational, Code: "dependency_operation_failed", TextMessage: diagnostic.AdviceText(err), Message: message, Cause: err}
 }

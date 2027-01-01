@@ -56,6 +56,7 @@ keep Cursor
 $ acr init --agent claude-code --agent cursor --non-interactive
 exit 0
 stdout
+Replaced antigravity, claude-code, cursor with claude-code, cursor. Name every agent to keep.
 Selected agents in agents.yaml with freshness none:
 claude-code, cursor
 To load the locked plugins, run acr realize --non-interactive --project '<project>'
@@ -78,6 +79,7 @@ keep Antigravity
 $ acr init --agent antigravity --agent codex --agent claude-code --shared-skills --non-interactive
 exit 0
 stdout
+Replaced claude-code, cursor with antigravity, claude-code, codex. Name every agent to keep.
 Selected agents in agents.yaml with freshness none:
 antigravity, claude-code, codex
 To load the locked plugins, run acr realize --non-interactive --project '<project>'

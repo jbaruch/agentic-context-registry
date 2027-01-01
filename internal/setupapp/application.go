@@ -105,6 +105,9 @@ func (application *Application) setupInstall(ctx context.Context, invocation *cl
 	if err != nil {
 		return nil, err
 	}
+	if !configured && invocation.Reconcile && !invocation.LockOnly && !invocation.DryRun && !invocation.FreshnessExplicit && len(invocation.Agents) == 0 {
+		return nil, application.chooseBareInstallAgents(ctx, invocation)
+	}
 	if configured || invocation.Reconcile {
 		if len(invocation.Agents) == 0 && !invocation.FreshnessExplicit {
 			return nil, nil

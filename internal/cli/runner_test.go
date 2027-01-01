@@ -541,7 +541,6 @@ func TestRunnerRejectsInvalidArguments(t *testing.T) {
 		{name: "lock-only on realize", args: []string{"realize", "--lock-only"}, wantDiagnostic: "acr realize --help"},
 		{name: "lock-only on resume", args: []string{"resume", "github:owner/plugin", "--lock-only"}, wantDiagnostic: "acr resume --help"},
 		{name: "lock-only with a value", args: []string{"install", "--lock-only=true"}, wantDiagnostic: "--lock-only does not accept a value"},
-		{name: "missing uninstall source", args: []string{"uninstall"}},
 		{name: "too many install sources", args: []string{"install", "one", "two"}},
 		{name: "empty install source", args: []string{"install", ""}, wantDiagnostic: "omit SOURCE to reconcile"},
 		{name: "empty install version", args: []string{"install", "github:owner/plugin@"}},

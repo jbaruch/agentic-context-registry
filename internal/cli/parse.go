@@ -153,7 +153,7 @@ var commandSpecs = map[Command]commandSpec{
 		command:             CommandUninstall,
 		usage:               "acr uninstall SOURCE [--lock-only] [--dry-run] [--non-interactive]",
 		summary:             "Remove a dependency and its owned artifacts",
-		minimumArguments:    1,
+		minimumArguments:    0, // An uninstall without SOURCE names the installed sources instead.
 		maximumArguments:    1,
 		allowDryRun:         true,
 		allowLockOnly:       true,
@@ -929,6 +929,9 @@ func commandFor(value string) (Command, bool) {
 	return command, ok
 }
 
+// UsageLine returns the one-line usage of a command.
+func UsageLine(command Command) string { return commandSpecs[command].usage }
+
 func helpFor(command Command) string {
 	spec := commandSpecs[command]
 	var builder strings.Builder
@@ -991,6 +994,9 @@ func helpFor(command Command) string {
 	}
 	if spec.allowAgents {
 		builder.WriteString("  --agent NAME        Select antigravity, claude-code, codex, cursor, grok, or copilot\n                      Repeat for multiple agents.\n                      Pass all alone for every detected agent\n")
+	}
+	if spec.allowAgents && command == CommandInit {
+		builder.WriteString("                      Replaces the saved list. Name every agent to keep.\n")
 	}
 	if spec.command == CommandMigrate {
 		builder.WriteString("  --freshness install  Resolve migrated Tessl versions as latest (consumer only)\n")

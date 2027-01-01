@@ -118,3 +118,24 @@ func (application *Application) checkInstallSetup(ctx context.Context, invocatio
 	}
 	return &cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Actionable: true, Message: message}
 }
+
+// chooseBareInstallAgents covers a bare install in a project with no
+// agents.yaml: no package carries the setup, so ask the same questions as
+// 'install SOURCE', or refuse before anything is written.
+func (application *Application) chooseBareInstallAgents(ctx context.Context, invocation *cli.Invocation) error {
+	// A lock left without agents.yaml needs that restore, not new agents.
+	if _, err := setup.Stored(invocation.ProjectDirectory); err != nil {
+		return setupError(err)
+	}
+	if !application.interactive(*invocation) {
+		init := cli.ProjectCommand(cli.RecoveryProject(ctx, invocation.ProjectDirectory), "acr", "init", "--agent", "NAME")
+		return cli.Error{ExitCode: cli.ExitUsage, Code: "no_agent_selected", Actionable: true}.WithMessage("No agents selected. Nothing was written.\nRun %s", init)
+	}
+	selection, err := application.chooseSetup(ctx, *invocation, false, nil)
+	if err != nil {
+		return setupError(err)
+	}
+	invocation.Agents = selection.Agents
+	invocation.Freshness, invocation.FreshnessExplicit = cli.FreshnessPolicy(selection.Freshness), true
+	return application.installSelection(ctx, invocation)
+}

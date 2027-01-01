@@ -534,10 +534,12 @@ func journeyResumeRefusals(t *testing.T) int {
 	if journeyError(t, undeclared.stderr)["code"] != cli.CodeDependencyNotDeclared {
 		t.Fatalf("resume of an undeclared source = %q", undeclared.stderr)
 	}
-	unheld := project.run(1, "resume", alpha.source, "--json")
-	if journeyError(t, unheld.stderr)["code"] == "" {
-		t.Fatalf("resume of an unheld dependency = %q", unheld.stderr)
+	// A dependency that was never held is not a failure.
+	unheld := project.run(0, "resume", alpha.source)
+	if want := alpha.source + " has no rollback hold, so there is nothing to resume. It tracks latest. Nothing was written."; strings.TrimSpace(unheld.stdout) != want {
+		t.Fatalf("resume of an unheld dependency = %q, want %q", unheld.stdout, want)
 	}
+	project.run(0, "resume", alpha.source, "--json")
 	project.assertUnchanged(before, "a resume refusal")
 	return 2
 }

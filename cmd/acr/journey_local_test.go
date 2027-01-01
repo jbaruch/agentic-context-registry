@@ -44,7 +44,7 @@ func TestLocalBuiltCLIJourney(t *testing.T) {
 		refused := project.runBinary(binary, 2, "install", bare, "--json")
 		failure := journeyError(t, refused.stderr)
 		if refused.stdout != "" || failure["code"] != "usage" ||
-			!strings.Contains(failure["message"].(string), `to install a local directory, use "./my-plugin"`) {
+			!strings.Contains(failure["message"].(string), `or "./my-plugin" for a local directory`) {
 			t.Fatalf("bare local name: stdout=%q stderr=%q", refused.stdout, refused.stderr)
 		}
 		project.assertUnchanged(beforeInstall, "bare local name refusal")
