@@ -572,7 +572,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		command = invocation.Command
 	}
 	// A complete uninstall renews the whole record, so it selects the layout check would.
-	completeRemoval := removal != nil && ownsShared && incompatible == nil
+	completeRemoval := removal != nil && incompatible == nil
 	autoAntigravity := (completeRemoval || invocation != nil && (command == cli.CommandRealize || command == cli.CommandUpdate || command == cli.CommandCheck)) && slices.Contains(agentIDs, "antigravity")
 	conflictingSharing := contents.Skills && state.Project.SharedSkills && len(visible.SkillLayout(adapter.WithDefaultSkillSettings(ctx)).DuplicateSkills()) > 0
 	if conflictingSharing && command == cli.CommandFreshness {
@@ -600,10 +600,10 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 				return Result{}, err
 			}
 		}
-		projectAgents = slices.Concat(agentIDs, state.Project.Agents, retainedAgents)
+		projectAgents = slices.Concat(state.Project.Agents, retainedAgents)
 		visible = adapter.Selection{Agents: projectAgents, SharedSkills: state.Project.SharedSkills || retainedShared}
 		skillLayout = visible.SkillLayout(ctx)
-		adapters, agentIDs, err = selectAdapters(agentIDs, skillLayout)
+		adapters, agentIDs, err = selectAdapters(state.Project.Agents, skillLayout)
 		if err != nil {
 			return Result{}, err
 		}

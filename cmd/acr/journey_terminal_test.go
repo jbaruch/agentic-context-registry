@@ -214,3 +214,37 @@ func TestInstalledAgentAdviceStaysOfflineAfterVerify(t *testing.T) {
 		t.Fatalf("verify reached the network: %v", requests)
 	}
 }
+
+// Accepting "Continue without Antigravity" at a terminal during realize
+// realizes the remaining agents and removes Antigravity from agents.yaml.
+func TestRealizeContinuesWithoutAntigravityAtTerminal(t *testing.T) {
+	github := newJourneyGitHub(t)
+	files := newJourneySmallPackage(t, "example/big", "1.0.0").files
+	files[1].body = strings.Repeat("r", 12000) + "\n"
+	plugin := newJourneyPackageFrom(t, "example/big", "1.0.0", files)
+	github.SeedRelease(plugin.fullName, plugin.tag, plugin.commit, plugin.archive)
+	project := newJourneyProject(t, github)
+	reverify2Put(t, project.root, "AGENTS.md", strings.Repeat("s", 12000)+"\n", 0644)
+	project.run(0, "install", plugin.source, "--agent", "codex", "--agent", "cursor", "--freshness", "none", "--non-interactive")
+	agentsYAML := readProjectFile(t, project, "agents.yaml")
+	reverify2Put(t, project.root, "agents.yaml", strings.Replace(strings.Replace(agentsYAML, "schemaVersion: 2", "schemaVersion: 6", 1), "    - codex", "    - antigravity\n    - codex", 1), 0644)
+	if !strings.Contains(readProjectFile(t, project, "agents.yaml"), "antigravity") {
+		t.Fatalf("agents.yaml was not edited:\n%s", agentsYAML)
+	}
+	result := project.runTerminal("1\n", 0, "realize")
+	if !strings.Contains(result.stderr, "Continue without Antigravity?") {
+		t.Fatalf("no choice offered:\n%s", result.stderr)
+	}
+	if got := readProjectFile(t, project, "agents.yaml"); strings.Contains(got, "antigravity") {
+		t.Errorf("antigravity stayed in agents.yaml:\n%s", got)
+	}
+	if !reflect.DeepEqual(loadJourneyState(t, project).Project.Agents, []string{"codex", "cursor"}) {
+		t.Errorf("agents: %+v", loadJourneyState(t, project).Project.Agents)
+	}
+	for _, path := range []string{".cursor", ".codex"} {
+		if _, err := os.Stat(project.path(path)); err != nil {
+			t.Errorf("%s missing: %v", path, err)
+		}
+	}
+	project.run(0, "check")
+}
