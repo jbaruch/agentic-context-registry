@@ -329,7 +329,7 @@ func TestLossyDriftedRuleBlocksFinalization(t *testing.T) {
 		if !strings.Contains(ruleRemedies["effective-diff"], "reconcile the difference") {
 			t.Errorf("JSON %s rule effective-diff does not advise reconciliation", phase)
 		}
-		if phase == "preview" && !strings.Contains(skillRemedy, "--map") {
+		if phase == "preview" && !strings.Contains(skillRemedy, "your original mapping options") {
 			t.Errorf("acceptance loses the mapping: %s", skillRemedy)
 		}
 		if (phase == "preview" && !strings.Contains(skillRemedy, tokenFlag)) || (phase == "replay" && skillRemedy != "") {
@@ -538,7 +538,7 @@ func TestStaleAcceptanceIsRefused(t *testing.T) {
 				t.Fatalf("stale acceptance: blockers=%+v accepted=%+v", report.Blockers, report.AcceptedChanges)
 			}
 			for _, blocker := range report.Blockers {
-				if blocker.Code == "acceptance-stale" && !strings.Contains(blocker.Remedy, "--map") {
+				if blocker.Code == "acceptance-stale" && !strings.Contains(blocker.Remedy, "your original mapping options") {
 					t.Errorf("retry loses the mapping: %s", blocker.Remedy)
 				}
 			}

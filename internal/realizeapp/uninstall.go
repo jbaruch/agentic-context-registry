@@ -257,15 +257,7 @@ func (service *Service) uninstallState(ctx context.Context, root *os.Root, proje
 	if err != nil {
 		var materialization *MaterializationError
 		if errors.As(err, &materialization) {
-			retry := cli.RecoveryCommand(ctx, cli.CommandUninstall, nil)
-			if cli.RecoveryProject(ctx, "") == "" {
-				args := []string{"acr", "uninstall", source}
-				if dryRun {
-					args = append(args, "--dry-run")
-				}
-				retry = cli.ProjectCommand(root.Name(), args...)
-			}
-			return UninstallResult{}, &RemainingPackagesError{retry: retry, Source: source, Remaining: len(pruned.Lock.Dependencies), Err: materialization.Err}
+			return UninstallResult{}, &RemainingPackagesError{retry: cli.RecoveryCommand(ctx, cli.CommandUninstall, nil), Source: source, Remaining: len(pruned.Lock.Dependencies), Err: materialization.Err}
 		}
 		return UninstallResult{}, err
 	}

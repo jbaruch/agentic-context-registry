@@ -10,7 +10,8 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 )
 
-var printedCommand = regexp.MustCompile("(?:run |retry: |re-run `)(acr [^`\\n]*)")
+// A command ends at a backtick or newline outside its shell quotes.
+var printedCommand = regexp.MustCompile("(?:run `?|retry: |re-run `)(acr (?:'[^']*'|\"[^\"]*\"|[^'\"`\n])*)")
 
 func localAuthorizations(t *testing.T, stateHome string) map[string]bool {
 	t.Helper()

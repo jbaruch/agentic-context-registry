@@ -471,12 +471,8 @@ func materializeVerifiedLock(ctx context.Context, archive []byte, repository Rep
 		return MaterializedPackage{}, nil, err
 	}
 	if pkg.Manifest.Version != locked.PackageVersion {
-		repair := "regenerate it with"
-		if locked.Requested != "latest" {
-			repair = "remove the " + cli.DiagnosticToken(locked.Source) + " row from " + LockFilename + ", then run"
-		}
 		command := cli.ProjectCommand(cli.RecoveryProject(ctx, ""), "acr", "install")
-		mismatch := diagnostic.WithAdvice(fmt.Errorf("locked package version mismatch for %s: expected %s, downloaded %s", locked.Source, cli.DiagnosticToken(locked.PackageVersion), cli.DiagnosticToken(pkg.Manifest.Version)), fmt.Sprintf("restore the reviewed %s or %s `%s`", LockFilename, repair, command))
+		mismatch := diagnostic.WithAdvice(fmt.Errorf("locked package version mismatch for %s: expected %s, downloaded %s", locked.Source, cli.DiagnosticToken(locked.PackageVersion), cli.DiagnosticToken(pkg.Manifest.Version)), fmt.Sprintf("restore the reviewed %s or remove its %s row, then run `%s`", LockFilename, cli.DiagnosticToken(locked.Source), command))
 		return MaterializedPackage{}, nil, errors.Join(mismatch, remove())
 	}
 	if contentHash != locked.ContentHash {
