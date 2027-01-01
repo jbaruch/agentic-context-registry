@@ -204,7 +204,7 @@ The refusal code `git_access_failed` can also accompany a successful `acr init`.
 | `skill_path_unknown` | The user skill directory could not be determined for the named agent. ACR skipped that agent. |
 | `skill_stage_scan_failed` | ACR could not list staging directories at the reported path. Check access to that directory and inspect it for personal files before deleting any staging directory. |
 | `skill_stage_kept` | ACR kept a staging directory that may contain personal files. Check the reported path for edits before deleting it. |
-| `installed_agent_not_selected` | Run `acr init` to edit the saved selection. Use `acr check --json` to see omitted agents, compatibility reasons and project-scoped commands. |
+| `installed_agent_not_selected` | Run `acr init` to edit the saved selection. Use `acr check --json` to see compatibility reasons and project-scoped commands. |
 | `selected_agents_not_realized` | Interactive init saved the selection in `agents.yaml`. Fix the application error and run the displayed `acr realize` command. |
 | `selected_agents_changed` | The selection changed after setup or ACR could not read it again. Review `agents.yaml` before applying. |
 | `directory_cleanup_skipped` | The command succeeded, but ACR could not verify that cleanup was safe or could not remove an eligible empty native directory. See [Empty native directories](realization.md#empty-native-directories). |

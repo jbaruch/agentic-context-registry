@@ -374,7 +374,7 @@ func refusedSelection(conflicts []adapter.SelectionConflict, given string, conte
 }
 
 // unselectedNotices skips the advisory when project settings cannot be read.
-func (application *Application) unselectedNotices(ctx context.Context, projectDirectory string, output cli.OutputFormat, contents *cli.PackageContents, interactive bool) []cli.Notice {
+func (application *Application) unselectedNotices(ctx context.Context, projectDirectory string, output cli.OutputFormat, contents *cli.PackageContents, interactive, readsPackages bool) []cli.Notice {
 	configured, err := setup.Configured(projectDirectory)
 	if err != nil || !configured {
 		return nil
@@ -394,8 +394,12 @@ func (application *Application) unselectedNotices(ctx context.Context, projectDi
 	}
 	omitted = setup.Union(omitted)
 	root := cli.RecoveryProject(ctx, projectDirectory)
+	line := "Also installed here: " + strings.Join(omitted, ", ") + "."
 	if interactive {
-		return []cli.Notice{{Code: "installed_agent_not_selected", Message: "Unselected agents: " + strings.Join(omitted, ", ") + ". To change agents, run " + cli.ProjectCommand(root, "acr", "init") + "."}}
+		return []cli.Notice{{Code: "installed_agent_not_selected", Message: line + " To choose agents, run " + cli.ProjectCommand(root, "acr", "init") + "."}}
+	}
+	if !readsPackages {
+		return []cli.Notice{{Code: "installed_agent_not_selected", Message: line + " To see which can be added, run " + cli.ProjectCommand(root, "acr", "check", "--json")}}
 	}
 	// --agent replaces the selection, so keep every stored agent in the suggestion.
 	layout := projectLayout(ctx, projectDirectory, stored.SharedSkills, stored.Track, contents)
@@ -417,20 +421,12 @@ func (application *Application) unselectedNotices(ctx context.Context, projectDi
 	addCommand := cli.ProjectCommand(root, append(initArgs, "--non-interactive")...)
 	realizeCommand := cli.ProjectCommand(root, realizeArgs...)
 	if output != cli.OutputJSON {
-		lines := []string{"Unselected in agents.yaml:", strings.Join(omitted, ", ")}
-		if len(missing) != 0 {
-			if len(conflicts) != 0 {
-				for _, conflict := range conflicts {
-					lines = append(lines, "Cannot add "+strings.Join(missing, ", ")+": "+explain(conflict, contents).label+".")
-				}
-			} else {
-				lines = append(lines, "To also save "+strings.Join(missing, ", ")+" in agents.yaml and write their files:", addCommand, realizeCommand)
-			}
+		if len(missing) == 0 || len(conflicts) != 0 {
+			line += " None can be added. For the reasons, run " + cli.ProjectCommand(root, "acr", "check", "--json") + "."
+		} else {
+			line += " To add " + strings.Join(missing, ", ") + ", run:\n" + addCommand + " && " + realizeCommand
 		}
-		for _, entry := range withheld {
-			lines = append(lines, entry.Agent+": "+explain(entry.Conflict, contents).label+".")
-		}
-		return []cli.Notice{{Code: "installed_agent_not_selected", Message: strings.Join(lines, "\n")}}
+		return []cli.Notice{{Code: "installed_agent_not_selected", Message: line}}
 	}
 	held := map[string][]string{}
 	var reasons []string
