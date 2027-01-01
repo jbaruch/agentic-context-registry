@@ -694,6 +694,17 @@ func TestInstalledAgentNoticeKeepsReasonsOnlyInJSON(t *testing.T) {
 	}
 }
 
+func TestOutdatedDefersAgentCompatibilityToCheck(t *testing.T) {
+	t.Parallel()
+	root := configuredProject(t, "schemaVersion: 2\nagents: [claude-code, cursor]\nfreshness: outdated\n")
+	app := installedApplication(succeeding(), &recordingPrompter{}, nil, "grok")
+	_, stderr, code := runSetupCLI(t, app, "outdated", "--project", root)
+	want := "Also installed here: grok. To see which can be added, run acr check --json --project '" + root + "'"
+	if code != cli.ExitSuccess || !strings.Contains(stderr, want) {
+		t.Fatalf("outdated exit %d, stderr %q, want %q", code, stderr, want)
+	}
+}
+
 func TestInstalledAgentNoticeIsLimitedToSuccessfulCommands(t *testing.T) {
 	t.Parallel()
 
