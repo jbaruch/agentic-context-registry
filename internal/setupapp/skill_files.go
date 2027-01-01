@@ -468,7 +468,7 @@ func (p *skillPlan) planFiles(installed *os.Root, entries map[string]installedSk
 	}
 	sort.Slice(p.files, func(i, j int) bool { return p.files[i].Path < p.files[j].Path })
 	if p.conflictPath != "" {
-		if file := entries["SKILL.md"]; p.conflictPath == "SKILL.md" && file.hash != "" && !file.editedEntry {
+		if file := entries["SKILL.md"]; p.conflictPath == "SKILL.md" && file.hash != "" && file.kind == skillForeign {
 			p.personalHash = file.hash
 		}
 		p.status = "foreign"

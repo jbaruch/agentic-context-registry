@@ -1583,3 +1583,24 @@ func TestPersonalSkillSetup(t *testing.T) {
 		})
 	}
 }
+
+// An empty entry point without a receipt is no personal skill to back up:
+// interactive setup must not offer the move, and the destination exits 4.
+func TestEmptySkillEntryBlocksInteractiveSetup(t *testing.T) {
+	for _, body := range []string{"", " \n\t\n"} {
+		host := machineWith("cursor")
+		host.Home = skillTempDir(t)
+		file := filepath.Join(host.Home, ".cursor/skills/acr/SKILL.md")
+		writeTestFile(t, file, body)
+		var prompt strings.Builder
+		tty := NewTerminalPrompter(strings.NewReader("\n"), &prompt, true)
+		run := cli.ApplicationFunc(func(ctx context.Context, in cli.Invocation) (cli.Result, error) {
+			return RunSkill(ctx, in, host, "1", tty)
+		})
+		out, diag, exit := runSetupCLI(t, run, "skill", "setup", "--agent", "cursor")
+		data, err := os.ReadFile(file)
+		if exit != cli.ExitConflict || err != nil || string(data) != body || strings.Contains(prompt.String(), "[y/N]") {
+			t.Fatalf("body %q: exit %d, prompt %q, %s %s", body, exit, prompt.String(), out, diag)
+		}
+	}
+}
