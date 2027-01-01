@@ -63,8 +63,8 @@ func TestLocalMissingFileStepsConverge(t *testing.T) {
 				}
 				follow := func(step string, want int) string {
 					t.Helper()
-					fields := strings.Fields(strings.ReplaceAll(step, "'", ""))
-					return project.runExact(want, fields[1:]...).stderr
+					args := printedArgs(t, step)
+					return project.runExact(want, args...).stderr
 				}
 				refusal := project.run(1, args...).stderr
 				steps := printedCommand.FindAllStringSubmatch(refusal, -1)
@@ -217,8 +217,8 @@ func TestLinkedProjectLocalParentPath(t *testing.T) {
 			}
 			for _, step := range steps {
 				t.Chdir(elsewhere)
-				fields := strings.Fields(strings.ReplaceAll(step[1], "'", ""))
-				project.runExact(0, fields[1:]...)
+				args := printedArgs(t, step[1])
+				project.runExact(0, args...)
 			}
 			listed := run(0, "list").stdout
 			if !strings.Contains(listed, "github:local/linked") || strings.Contains(listed, "local/decoy") || strings.Contains(listed, "not authorized") {

@@ -985,16 +985,20 @@ func printedTesslInstall(t *testing.T, message string) string {
 	return command
 }
 
-// The shell interprets the displayed quoting. Dispatch its argv through the
-// shipped command composition with the fixture registry as its transport.
-func runPrintedRepair(t *testing.T, remote dependency.Remote, command string) (string, int) {
+// Let the shell interpret the quoting exactly as printed.
+func printedArgs(t *testing.T, command string) []string {
 	t.Helper()
 	args, err := exec.Command("sh", "-c", "acr() { printf '%s\\0' \"$@\"; }; "+command).Output()
 	if err != nil {
 		t.Fatal(err)
 	}
+	return strings.Split(strings.TrimSuffix(string(args), "\x00"), "\x00")
+}
+
+func runPrintedRepair(t *testing.T, remote dependency.Remote, command string) (string, int) {
+	t.Helper()
 	var output bytes.Buffer
-	code := runWith(remote, strings.NewReader(""), &output, &output, strings.Split(strings.TrimSuffix(string(args), "\x00"), "\x00"))
+	code := runWith(remote, strings.NewReader(""), &output, &output, printedArgs(t, command))
 	return output.String(), code
 }
 
