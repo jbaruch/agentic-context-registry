@@ -444,6 +444,34 @@ func TestFirstInstallChecksRenderedAntigravityRoot(t *testing.T) {
 	}
 }
 
+// Antigravity cannot load a skill without a description, so realize refuses
+// any selection with Antigravity. The installed-agent advice must not offer one.
+func TestInstalledAntigravityOfferSkipsAnUndescribedSkill(t *testing.T) {
+	project := newGitJourneyProject(t)
+	bin := t.TempDir()
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(git, filepath.Join(bin, "git")); err != nil {
+		t.Fatal(err)
+	}
+	writeProjectText(t, bin, "agy", "#!/bin/sh\n")
+	if err := os.Chmod(filepath.Join(bin, "agy"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	project.run(0, "init", "--agent", "claude-code", "--freshness", "none", "--non-interactive")
+	dir := t.TempDir()
+	writeProjectText(t, dir, "agent-plugin.yaml", "schemaVersion: 1\nname: example/one\nversion: 1.0.0\nsource:\n  repository: https://github.com/example/one\nartifacts:\n  skills:\n    - id: review\n      path: skills/review\n")
+	writeProjectText(t, dir, "skills/review/SKILL.md", "---\nname: review\n---\nReview.\n")
+	project.run(0, "install", "file:"+dir, "--non-interactive")
+	notice := project.run(0, "check").stderr
+	if strings.Contains(notice, "--agent antigravity") || !strings.Contains(notice, "Also installed here: antigravity (Antigravity cannot load skill from github:example/one: set description") {
+		t.Fatalf("check offered a selection realize refuses:\n%s", notice)
+	}
+}
+
 // Grok loads both packages' skills under one name, so realize refuses any
 // selection with Grok. The installed-agent advice must not offer one.
 func TestInstalledGrokOfferSkipsASkillNameCollision(t *testing.T) {

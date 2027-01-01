@@ -2,6 +2,7 @@ package realizeapp
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -105,16 +106,16 @@ func verifyAntigravitySurfaces(packages []adapter.Package, intents []realize.Int
 				sourcePath := path.Join(skill.Path, "SKILL.md")
 				content, found := skills[path.Join(name, "SKILL.md")]
 				if !found {
-					return fmt.Errorf("Antigravity cannot load %s skill %q: include %s with name and description", p.Source, skill.ID, sourcePath)
+					return antigravitySkillError{fmt.Errorf("Antigravity cannot load %s skill %q: include %s with name and description", p.Source, skill.ID, sourcePath)}
 				}
 				header, _, err := adapter.ParseFrontmatter(content, sourcePath)
 				if err != nil {
-					return diagnostic.WithAdvice(fmt.Errorf("Antigravity cannot load skill from %s: %w", p.Source, err), fmt.Sprintf("fix the YAML frontmatter in %s", sourcePath))
+					return diagnostic.WithAdvice(antigravitySkillError{fmt.Errorf("Antigravity cannot load skill from %s: %w", p.Source, err)}, fmt.Sprintf("fix the YAML frontmatter in %s", sourcePath))
 				}
 				for _, field := range []string{"name", "description"} {
 					value, ok := header[field].(string)
 					if !ok || strings.TrimSpace(value) == "" {
-						return fmt.Errorf("Antigravity cannot load skill from %s: set %s in %s to a nonempty YAML string", p.Source, field, sourcePath)
+						return antigravitySkillError{fmt.Errorf("Antigravity cannot load skill from %s: set %s in %s to a nonempty YAML string", p.Source, field, sourcePath)}
 					}
 				}
 			}
@@ -157,6 +158,14 @@ func verifyAntigravitySurfaces(packages []adapter.Package, intents []realize.Int
 	}
 	return nil
 }
+
+// ErrAntigravitySkill marks a refusal of a selection with Antigravity: a
+// package skill without the descriptor Antigravity loads.
+var ErrAntigravitySkill = errors.New("Antigravity cannot load a package skill")
+
+type antigravitySkillError struct{ error }
+
+func (err antigravitySkillError) Unwrap() []error { return []error{err.error, ErrAntigravitySkill} }
 
 const antigravityCause = "temporary Antigravity selection has no native output to record its delegated artifacts."
 

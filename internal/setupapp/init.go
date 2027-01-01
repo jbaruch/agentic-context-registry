@@ -395,9 +395,10 @@ func (application *Application) withRealizeRefusals(ctx context.Context, project
 			return []adapter.SelectionConflict{refusalConflict(refused)}
 		}
 		// Other refusals, such as two package skills Grok loads under one
-		// name, hold back the agents this selection adds. A failure does not.
+		// name or a skill Antigravity cannot load, hold back the agents this
+		// selection adds. A failure does not.
 		var failed *cli.Error
-		if errors.As(err, &failed) && (failed.Code == "realization_conflict" || errors.Is(err, realizeapp.ErrGrokSkillCollision)) {
+		if errors.As(err, &failed) && (failed.Code == "realization_conflict" || errors.Is(err, realizeapp.ErrGrokSkillCollision) || errors.Is(err, realizeapp.ErrAntigravitySkill)) {
 			line, _, _ := strings.Cut(failed.Message, "\n")
 			added := slices.DeleteFunc(slices.Clone(agents), func(agent string) bool { return slices.Contains(stored, agent) })
 			return []adapter.SelectionConflict{{Agents: added, Detail: strings.TrimSuffix(line, ".")}}
