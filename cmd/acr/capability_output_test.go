@@ -525,6 +525,18 @@ func TestInitSharedSkillsRefusesOccupiedTree(t *testing.T) {
 	p.assertUnchanged(before, "occupied shared skill")
 }
 
+func TestInitKeepsSharedSkillsWithoutThePackage(t *testing.T) {
+	p := newJourneyProject(t, nil)
+	parent := t.TempDir()
+	capabilityPackage(t, parent, "ux-skills", 0, 0, 1)
+	source := filepath.Join(parent, "ux-skills")
+	p.run(0, "install", source, "--agent", "codex", "--shared-skills", "--freshness", "none", "--non-interactive")
+	if err := os.RemoveAll(source); err != nil {
+		t.Fatal(err)
+	}
+	p.run(0, "init", "--agent", "codex", "--freshness", "none", "--non-interactive")
+}
+
 func TestPreflightDuplicateHookConflict(t *testing.T) {
 	p := newJourneyProject(t, nil)
 	parent := t.TempDir()

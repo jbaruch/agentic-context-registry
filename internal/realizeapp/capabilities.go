@@ -342,11 +342,17 @@ func checkSelectionLayout(ctx context.Context, root *os.Root, project dependency
 func CheckInitCapabilities(ctx context.Context, root *os.Root, state *dependency.State, resolver *dependency.Resolver, prose []byte, hosts []string) error {
 	// These adapters accept every artifact and hook event and impose no
 	// cross-agent discovery limits of their own. Setup can stay offline
-	// unless it enables the shared skill tree, whose destinations need checking.
-	if !state.Project.SharedSkills && !slices.ContainsFunc(state.Project.Agents, func(id string) bool {
+	// unless it turns on the shared skill tree, whose destinations need checking.
+	if !slices.ContainsFunc(state.Project.Agents, func(id string) bool {
 		return id != "codex" && id != "claude-code" && id != "cursor"
 	}) {
-		return nil
+		if !state.Project.SharedSkills {
+			return nil
+		}
+		stored, _, err := dependency.LoadRootStateFiles(root)
+		if err != nil || stored.Project.SharedSkills {
+			return err
+		}
 	}
 	if len(hosts) > 0 {
 		ctx = context.WithValue(ctx, initMigrationKey{}, initMigration{source: prose, hosts: hosts})
