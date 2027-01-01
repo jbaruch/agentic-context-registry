@@ -293,17 +293,24 @@ func TestResumeUnheldRefusesPendingTransaction(t *testing.T) {
 	root := heldProject(t, strings.Repeat("a", 40))
 	child := exec.Command(os.Args[0], "-test.run=^TestResumeUnheldRefusesPendingTransaction$")
 	child.Env = append(os.Environ(), "RESUME_CRASH_PROJECT="+root)
-	if err := child.Run(); err == nil {
-		t.Fatal("crash child exited cleanly")
+	var exit *exec.ExitError
+	if err := child.Run(); !errors.As(err, &exit) || exit.ExitCode() != 77 {
+		t.Fatalf("crash child = %v, want exit 77", err)
 	}
 	state, err := LoadState(root)
 	if err != nil || state.Project.Dependencies[0].Hold != nil {
 		t.Fatalf("fixture is not an unheld pending state: %v %#v", err, state.Project.Dependencies)
 	}
-	_, err = NewService(NewResolver(&fakeGitHub{err: errors.New("remote must not be called")})).Resume(context.Background(), root, heldSource, false)
-	var notHeld *NotHeldError
-	if err == nil || errors.As(err, &notHeld) {
-		t.Fatalf("Resume() over a pending transaction = %v, want a recovery error", err)
+	service := NewService(NewResolver(&fakeGitHub{err: errors.New("remote must not be called")}))
+	_, err = service.Resume(context.Background(), root, heldSource, true)
+	var pending *realize.PendingTransactionError
+	if !errors.As(err, &pending) {
+		t.Errorf("Resume preview = %v, want a pending transaction", err)
+	}
+	_, err = service.Resume(context.Background(), root, heldSource, false)
+	var conflict *realize.RecoveryConflictError
+	if !errors.As(err, &conflict) {
+		t.Fatalf("Resume apply = %v, want a recovery conflict", err)
 	}
 }
 

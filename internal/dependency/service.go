@@ -539,10 +539,13 @@ func (service *Service) Resume(ctx context.Context, root, source string, dryRun 
 	}
 	if state.Project.Dependencies[index].Hold == nil {
 		// Do not report success from files a pending transaction could roll back.
-		if !dryRun {
-			if err := checkClaimedState(ctx, project, beforeFiles); err != nil {
-				return ChangeResult{}, err
-			}
+		if dryRun {
+			_, err = realize.InspectRootTransactions(project)
+		} else {
+			err = checkClaimedState(ctx, project, beforeFiles)
+		}
+		if err != nil {
+			return ChangeResult{}, err
 		}
 		return ChangeResult{}, &NotHeldError{Source: source, Requested: state.Project.Dependencies[index].Requested, Dependencies: state.Lock.Dependencies}
 	}

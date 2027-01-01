@@ -368,7 +368,7 @@ func refusedSelection(conflicts []adapter.SelectionConflict, given string, conte
 }
 
 // unselectedNotices skips the advisory when project settings cannot be read.
-func (application *Application) unselectedNotices(ctx context.Context, projectDirectory string, output cli.OutputFormat, contents *cli.PackageContents, interactive bool) []cli.Notice {
+func (application *Application) unselectedNotices(ctx context.Context, projectDirectory string, output cli.OutputFormat, contents *cli.PackageContents, interactive, readsPackages bool) []cli.Notice {
 	configured, err := setup.Configured(projectDirectory)
 	if err != nil || !configured {
 		return nil
@@ -391,6 +391,9 @@ func (application *Application) unselectedNotices(ctx context.Context, projectDi
 	line := "Also installed here: " + strings.Join(omitted, ", ") + "."
 	if interactive {
 		return []cli.Notice{{Code: "installed_agent_not_selected", Message: line + " To choose agents, run " + cli.ProjectCommand(root, "acr", "init") + "."}}
+	}
+	if !readsPackages {
+		return []cli.Notice{{Code: "installed_agent_not_selected", Message: line + " To see which can be added, run " + cli.ProjectCommand(root, "acr", "check", "--json")}}
 	}
 	// --agent replaces the selection, so keep every stored agent in the suggestion.
 	layout := projectLayout(ctx, projectDirectory, stored.SharedSkills, stored.Track, contents)
