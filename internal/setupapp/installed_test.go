@@ -1370,6 +1370,9 @@ func TestFirstInstallKeepsAntigravityAndEnablesSharing(t *testing.T) {
 			if code != 0 || !project.SharedSkills || !slices.Equal(project.Agents, []string{"antigravity", "codex"}) || strings.Count(stderr, "shared_skills_enabled") != 1 {
 				t.Fatalf("exit %d, project %+v: %s", code, project, stderr)
 			}
+			if p, ok := prompt.(*acceptingPrompter); ok && !slices.Equal(p.asked, []string{"agents"}) {
+				t.Fatalf("questions %v, want only the agents", p.asked)
+			}
 		})
 	}
 }
