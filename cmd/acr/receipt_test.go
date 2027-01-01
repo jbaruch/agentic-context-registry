@@ -87,6 +87,32 @@ func TestReceiptsNamePackageVersionAndDestination(t *testing.T) {
 	assertProjectAbsent(t, project, skill)
 }
 
+// A lock-only update that moves the lock leaves the old release's files, so
+// the install that writes the new release's files says Installed.
+func TestInstallAfterLockOnlyBumpSaysInstalled(t *testing.T) {
+	github := newJourneyGitHub(t)
+	v1 := newJourneyPackage(t, "example/alpha", "1.0.0")
+	v2 := newJourneyPackage(t, "example/alpha", "2.0.0")
+	github.SeedRelease(v1.fullName, v1.tag, v1.commit, v1.archive)
+	project := receiptProject(t, github)
+	project.run(0, "init", "--agent", "claude-code", "--freshness", "none", "--non-interactive")
+	project.run(0, "install", v1.source, "--non-interactive")
+	github.SeedRelease(v2.fullName, v2.tag, v2.commit, v2.archive)
+	if locked := project.run(0, "update", "--lock-only", "--non-interactive").output(); !strings.Contains(locked, "v2.0.0") {
+		t.Fatalf("lock-only update did not move the lock:\n%s", locked)
+	}
+	before := project.snapshot()
+	preview := project.run(0, "install", v1.source, "--dry-run", "--non-interactive").output()
+	if !strings.HasPrefix(preview, "Would install github:example/alpha v2.0.0 (tracks latest).") {
+		t.Errorf("preview of installing v2's files:\n%s", preview)
+	}
+	project.assertUnchanged(before, "install preview")
+	installed := project.run(0, "install", v1.source, "--non-interactive").output()
+	if !strings.HasPrefix(installed, "Installed github:example/alpha v2.0.0 (tracks latest).") || destinationLine(t, installed) == "" {
+		t.Errorf("install that wrote v2's files:\n%s", installed)
+	}
+}
+
 // A second package beside an existing one gets a receipt for its own content.
 func TestReceiptNamesOnlyTheInstalledPackage(t *testing.T) {
 	github := newJourneyGitHub(t)

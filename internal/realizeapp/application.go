@@ -214,7 +214,7 @@ func (application *Application) resolveThenRealize(ctx context.Context, invocati
 		var concurrent *ConcurrentStateChangeError
 		if errors.As(err, &concurrent) {
 			// The files were written, but nothing is installed.
-			result.Message = strings.TrimPrefix(result.Message, change.Receipt(invocation, false)+"\n")
+			result.Message = strings.TrimPrefix(result.Message, change.Receipt(invocation, nil)+"\n")
 		} else {
 			result.Message = change.Details(invocation.DryRun)
 		}
@@ -252,7 +252,7 @@ func (application *Application) resolveThenRealize(ctx context.Context, invocati
 	result.PackageContents = realized.PackageContents
 	result.Value = resolvedRealization{ChangeResult: change, Realization: realized}
 	if invocation.Command != cli.CommandUpdate || mode != realize.ModeApply || realized.RolledBack || changes != 0 {
-		if receipt := change.Receipt(invocation, changes != 0); receipt != "" {
+		if receipt := change.Receipt(invocation, &realized.Plan.NextLedger); receipt != "" {
 			// Locked earlier, but this run put the package's files in place.
 			_, rest, _ := strings.Cut(result.Message, "\n")
 			result.Message = receipt + "\n" + rest
