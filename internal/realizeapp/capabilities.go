@@ -17,12 +17,6 @@ import (
 )
 
 type selectionChoiceKey struct{}
-type sharingConfirmationKey struct{}
-
-func WithSharingConfirmation(ctx context.Context, confirm func(context.Context) error) context.Context {
-	return context.WithValue(ctx, sharingConfirmationKey{}, confirm)
-}
-
 type initMigrationKey struct{}
 
 type initMigration struct {
@@ -87,16 +81,6 @@ func checkProjectCapabilities(ctx context.Context, root *os.Root, project *depen
 	}
 	if project.SharedSkills {
 		project.SchemaVersion = max(project.SchemaVersion, dependency.SharedSkillsSchemaVersion)
-		if !originalSharing {
-			if confirm, _ := ctx.Value(sharingConfirmationKey{}).(func(context.Context) error); confirm != nil {
-				return confirm(ctx)
-			}
-			recovery := cli.SetupRecoveryCommand(ctx, project.Agents, true)
-			if retry := cli.AfterSetupCommand(ctx, command); retry != "" {
-				recovery += "\nThen retry: " + retry
-			}
-			return &cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Actionable: true, Message: "Antigravity needs sharedSkills enabled to load plugin skills. Nothing was written. To share plugin skills with agents that read .agents/skills, run\n" + recovery}
-		}
 	}
 	return nil
 }
@@ -341,11 +325,18 @@ func checkSelectionLayout(ctx context.Context, root *os.Root, project dependency
 // CheckInitCapabilities checks the locked manifests against the proposed setup selection.
 func CheckInitCapabilities(ctx context.Context, root *os.Root, state *dependency.State, resolver *dependency.Resolver, prose []byte, hosts []string) error {
 	// These adapters accept every artifact and hook event and impose no
-	// cross-agent discovery limits of their own. Setup can stay offline.
+	// cross-agent discovery limits of their own. Setup can stay offline
+	// unless it turns on the shared skill tree, whose destinations need checking.
 	if !slices.ContainsFunc(state.Project.Agents, func(id string) bool {
 		return id != "codex" && id != "claude-code" && id != "cursor"
 	}) {
-		return nil
+		if !state.Project.SharedSkills {
+			return nil
+		}
+		stored, _, err := dependency.LoadRootStateFiles(root)
+		if err != nil || stored.Project.SharedSkills {
+			return err
+		}
 	}
 	if len(hosts) > 0 {
 		ctx = context.WithValue(ctx, initMigrationKey{}, initMigration{source: prose, hosts: hosts})

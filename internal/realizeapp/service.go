@@ -680,7 +680,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		if errors.As(err, &unsupported) {
 			proposed := state.Project
 			// A subset can omit a rule host or leave shared skills stale.
-			// Full realization can ask for sharing before writing anything.
+			// Full realization enables sharing itself.
 			needsSharing := slices.ContainsFunc(unsupported.Combinations, func(c adapter.UnsupportedCombination) bool {
 				return c.AdapterID == "antigravity" && c.Kind == adapter.ArtifactSkill
 			})

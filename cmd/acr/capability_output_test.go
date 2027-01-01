@@ -108,7 +108,7 @@ func TestInstallCapabilityOutput(t *testing.T) {
 				selectAgents("antigravity")
 				reverify2Put(t, p.root, "AGENTS.md", "Project instructions.\n", 0644)
 				reverify2Put(t, p.root, "CLAUDE.md", "@AGENTS.md\n", 0644)
-				run("Claude with import", "yes\n", 0, "init", "--agent", "antigravity", "--agent", "claude-code")
+				run("Claude with import", "", 0, "init", "--agent", "antigravity", "--agent", "claude-code")
 				run("realize with host", "", 0, "realize")
 			case "host-recovery":
 				lock("coding-policy")
@@ -509,6 +509,32 @@ func TestInitMigratedRuleLimit(t *testing.T) {
 	if err != nil || !strings.Contains(string(rendered), "Team instructions.") {
 		t.Fatalf("realized migrated source: %s, %v", rendered, err)
 	}
+}
+
+func TestInitSharedSkillsRefusesOccupiedTree(t *testing.T) {
+	p := newJourneyProject(t, nil)
+	parent := t.TempDir()
+	capabilityPackage(t, parent, "ux-skills", 0, 0, 1)
+	p.run(0, "install", filepath.Join(parent, "ux-skills"), "--agent", "codex", "--freshness", "none", "--lock-only", "--non-interactive")
+	reverify2Put(t, p.root, ".agents/skills/acr__jbaruch__ux-skills__skill-01/SKILL.md", "User-owned copy\n", 0644)
+	before := p.snapshot()
+	out := p.run(4, "init", "--agent", "codex", "--shared-skills", "--freshness", "none", "--non-interactive", "--json")
+	if code := journeyError(t, out.stderr)["code"]; code != "realization_conflict" {
+		t.Fatalf("init returned %v: %s", code, out.stderr)
+	}
+	p.assertUnchanged(before, "occupied shared skill")
+}
+
+func TestInitKeepsSharedSkillsWithoutThePackage(t *testing.T) {
+	p := newJourneyProject(t, nil)
+	parent := t.TempDir()
+	capabilityPackage(t, parent, "ux-skills", 0, 0, 1)
+	source := filepath.Join(parent, "ux-skills")
+	p.run(0, "install", source, "--agent", "codex", "--shared-skills", "--freshness", "none", "--non-interactive")
+	if err := os.RemoveAll(source); err != nil {
+		t.Fatal(err)
+	}
+	p.run(0, "init", "--agent", "codex", "--freshness", "none", "--non-interactive")
 }
 
 func TestPreflightDuplicateHookConflict(t *testing.T) {
