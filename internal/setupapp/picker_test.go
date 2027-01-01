@@ -125,6 +125,7 @@ func TestFirstPickerInitNamesInstall(t *testing.T) {
 }
 
 func TestInitAppliesLockedPluginAndExplainsFailure(t *testing.T) {
+	t.Setenv("ACR_STATE_HOME", t.TempDir())
 	root, source := t.TempDir(), t.TempDir()
 	if out, err := exec.Command("git", "-C", root, "init", "-q").CombinedOutput(); err != nil {
 		t.Fatalf("git init %s: %v", out, err)
