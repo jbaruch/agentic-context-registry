@@ -56,12 +56,8 @@ type TesslPinRequiredError struct {
 	Source, Requested string
 }
 
-func (err *TesslPinRequiredError) Error() string       { return err.message(false) }
-func (err *TesslPinRequiredError) TextMessage() string { return err.message(true) }
-func (err *TesslPinRequiredError) message(human bool) string {
-	packageRef := err.Source + "@" + err.Requested
-	const format = "Tessl dependency %s has no content pin\nrestore the reviewed lock or explicitly run 'acr install %s' to establish one"
-	return diagnostic.Messagef(human, format, packageRef, packageRef)
+func (err *TesslPinRequiredError) Error() string {
+	return fmt.Sprintf("Tessl dependency %s@%s has no content pin", err.Source, err.Requested)
 }
 
 func isStableTesslVersion(version string) bool {

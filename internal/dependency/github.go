@@ -834,7 +834,7 @@ func isCommitRequest(requested string) bool {
 
 func validateRequested(requested string) error {
 	if requested == RequestedLocal {
-		return diagnostic.WithAdvice(errors.New("local is reserved for path installs"), "use acr install ./my-plugin")
+		return diagnostic.WithAdvice(errors.New("local is reserved for path installs"), "supply the local directory as an install operand, for example ./my-plugin")
 	}
 	if requested == "latest" || isCommitRequest(requested) {
 		return nil

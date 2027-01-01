@@ -17,6 +17,7 @@ import (
 	"testing"
 
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
+	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/dependencytest"
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
@@ -29,12 +30,13 @@ const skillSource = "skills-sh:acme/demo#advocate"
 // returns an inert tree, an adapted manifest and a digest for that selection.
 type skillFixture struct {
 	dependency.Remote
-	t       *testing.T
-	tip     string
-	lookups int
-	reads   []string
-	onRead  func(string, string) error
-	changed bool
+	t         *testing.T
+	tip       string
+	lookups   int
+	lookupErr error
+	reads     []string
+	onRead    func(string, string) error
+	changed   bool
 }
 
 func (f *skillFixture) PublicDefaultCommit(_ context.Context, repo dependency.Repository) (string, error) {
@@ -42,7 +44,7 @@ func (f *skillFixture) PublicDefaultCommit(_ context.Context, repo dependency.Re
 		return "", fmt.Errorf("unexpected repository %s", repo.FullName())
 	}
 	f.lookups++
-	return f.tip, nil
+	return f.tip, f.lookupErr
 }
 
 func (f *skillFixture) MaterializePublicSkill(_ context.Context, locked dependency.LockedDependency) (dependency.MaterializedPackage, string, func() error, error) {
@@ -237,7 +239,7 @@ func TestSkillsSHCLI(t *testing.T) {
 	run(0, "install", gitPkg.source, "--lock-only")
 	run(0, "realize")
 	run(0, "check")
-	if output := run(0, "list"); !strings.Contains(output, skillSource+"@latest") || !strings.Contains(output, a) {
+	if output := run(0, "list"); !strings.Contains(output, skillSource+" "+a+" (tracks latest)") {
 		t.Fatal(output)
 	}
 	skillName, err := adapter.NativeArtifactName(skillSource, "advocate")
@@ -316,9 +318,17 @@ func TestSkillsSHCLI(t *testing.T) {
 			t.Fatal(err)
 		}
 		before := snapshotProjectTree(t, root)
+		f.lookupErr = context.DeadlineExceeded
+		offline := run(1, "freshness", "run", "--policy", "outdated")
+		if !strings.Contains(offline, "freshness_offline") || f.lookups != 1 || len(f.reads) != 0 {
+			t.Fatalf("offline missing lock: %q, lookups %d, reads %v", offline, f.lookups, f.reads)
+		}
+		// Start a fresh session outside the failure's throttle window.
+		t.Setenv("ACR_STATE_HOME", t.TempDir())
+		f.lookupErr, f.lookups = nil, 0
 		notice := run(0, "freshness", "run", "--policy", "outdated")
-		if !strings.Contains(notice, "not locked -> "+f.tip) || strings.Contains(notice, "--hold") || len(f.reads) != 0 {
-			t.Fatalf("missing lock notice %q, reads %v", notice, f.reads)
+		if !strings.Contains(notice, cli.ProjectCommand(root, "acr", "install")) || strings.Contains(notice, "acr update") || f.lookups != 1 || len(f.reads) != 0 {
+			t.Fatalf("missing lock notice %q, lookups %d, reads %v", notice, f.lookups, f.reads)
 		}
 		if msg := run(2, "install", skillSource+"@"+f.tip); !strings.Contains(msg, "--pin") {
 			t.Fatal(msg)
@@ -434,7 +444,7 @@ func TestSkillsSHFreshnessTransaction(t *testing.T) {
 					return
 				}
 				output := run(4, "freshness", "run", "--policy", "install", "--json")
-				command := "acr realize --dry-run --project " + adapter.SingleQuote(root)
+				command := cli.ProjectCommand(root, "acr", "realize", "--dry-run")
 				for _, want := range []string{"freshness_conflict", `\"` + tc.path + `\"`, command} {
 					if !strings.Contains(output, want) {
 						t.Fatalf("freshness omitted %q: %s", want, output)
@@ -480,7 +490,7 @@ func TestSkillsSHNumericIdentityRefusesUninstall(t *testing.T) {
 					if err := dependency.WriteState(root, state); err != nil {
 						t.Fatal(err)
 					}
-					if out := ffaRun(t, remote, root, 0, "list"); !strings.Contains(out, skillSource+"@"+pin.text) {
+					if out := ffaRun(t, remote, root, 0, "list"); !strings.Contains(out, skillSource+" "+pin.text+" (pinned)") {
 						t.Fatal(out)
 					}
 					return

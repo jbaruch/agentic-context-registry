@@ -295,6 +295,15 @@ func TestHostileUninstallOfFreshnessSourceKeepsThePolicyHook(t *testing.T) {
 	}
 }
 
+func TestUninstallRetryKeepsDryRun(t *testing.T) {
+	project := newHostileUninstallProject(t, hostileRemovedSource)
+	project.loader.failures[hostileSiblingSource] = errors.New("archive missing")
+	_, stderr, exit := runCLI(t, project.application, "uninstall", hostileRemovedSource, "--dry-run", "--project", project.root)
+	if exit != cli.ExitOperational || !strings.Contains(stderr, "acr uninstall --dry-run --project") || !strings.Contains(stderr, "-- "+hostileRemovedSource) {
+		t.Fatalf("preview retry lost its arguments: %s", stderr)
+	}
+}
+
 func TestHostileUninstallFailuresLeaveStateAndNativeTreesByteIdentical(t *testing.T) {
 	tests := []struct {
 		name         string
@@ -311,7 +320,7 @@ func TestHostileUninstallFailuresLeaveStateAndNativeTreesByteIdentical(t *testin
 			},
 			wantExit:     cli.ExitOperational,
 			wantCode:     "remaining_packages_unavailable",
-			wantGuidance: []string{"cannot re-render the 1 package(s)", "acr uninstall " + hostileRemovedSource},
+			wantGuidance: []string{"cannot re-render the 1 package(s)", "acr uninstall --json --project", "-- " + hostileRemovedSource},
 		},
 		{
 			name: "hand edited generated file",

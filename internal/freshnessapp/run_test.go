@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jbaruch/agentic-context-registry/internal/adapter"
+	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/freshness"
 )
@@ -32,22 +32,22 @@ type failingLock struct {
 
 func (lock failingLock) Close() error { return lock.err }
 
-func (checker *fakeOutdatedChecker) Outdated(context.Context, string) ([]dependency.OutdatedDependency, error) {
+func (checker *fakeOutdatedChecker) OutdatedReport(context.Context, string) (dependency.OutdatedReport, error) {
 	checker.calls++
-	return append([]dependency.OutdatedDependency(nil), checker.outdated...), checker.err
+	return dependency.OutdatedReport{Dependencies: checker.outdated}, checker.err
 }
 
 func TestOutdatedTesslNoticeQuotesProjectPath(t *testing.T) {
 	t.Parallel()
 
 	checker := &fakeOutdatedChecker{outdated: []dependency.OutdatedDependency{{
-		Source: "tessl:example/plugin", CurrentTag: "1.0.0", LatestTag: "1.1.0",
+		Status: dependency.OutdatedUpdate, Source: "tessl:example/plugin", CurrentTag: "1.0.0", LatestTag: "1.1.0",
 	}}}
 	result, err := (outdatedExecutor{checker: checker}).execute(context.Background(), "/work/O'Brien Project")
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "tessl:example/plugin is outdated: 1.0.0 -> 1.1.0; run `acr update tessl:example/plugin --project '/work/O'\"'\"'Brien Project'` to update this plugin."
+	want := "tessl:example/plugin is outdated: 1.0.0 -> 1.1.0; run `" + cli.ProjectCommand("/work/O'Brien Project", "acr", "update", "tessl:example/plugin") + "` to update this plugin."
 	if len(result.Notices) != 1 || result.Notices[0] != (Notice{Code: CodeOutdated, Message: want, TextMessage: strings.Replace(want, "; run", "\nrun", 1)}) {
 		t.Fatalf("notices = %#v, want one %s notice with message %q", result.Notices, CodeOutdated, want)
 	}
@@ -181,7 +181,7 @@ func TestRunnerClassifiesRemoteFailuresAndAdvancesState(t *testing.T) {
 				t.Fatalf("notices = %#v", result.Notices)
 			}
 			if test.code == CodeOffline && (!strings.Contains(result.Notices[0].Message, "could not reach "+test.registry+".") ||
-				!strings.Contains(result.Notices[0].Message, "outdated --project "+adapter.SingleQuote(project))) {
+				!strings.Contains(result.Notices[0].Message, cli.ProjectCommand(project, acrExecutable(), "outdated", "--json"))) {
 				t.Fatalf("offline notice = %q, want registry %q and project retry", result.Notices[0].Message, test.registry)
 			}
 			if test.command != "" && (!strings.Contains(result.Notices[0].Message, test.command) || strings.Contains(result.Notices[0].Message, "acr install")) {
@@ -204,9 +204,9 @@ type stoppedChecker struct {
 	stop context.CancelFunc
 }
 
-func (checker *stoppedChecker) Outdated(ctx context.Context, project string) ([]dependency.OutdatedDependency, error) {
+func (checker *stoppedChecker) OutdatedReport(ctx context.Context, project string) (dependency.OutdatedReport, error) {
 	checker.stop()
-	return checker.fakeOutdatedChecker.Outdated(ctx, project)
+	return checker.fakeOutdatedChecker.OutdatedReport(ctx, project)
 }
 
 func TestRunnerDoesNotReportAStoppedCheckAsOffline(t *testing.T) {

@@ -3,6 +3,7 @@ package cli
 // Codes reused across application packages have named declarations so their
 // machine-readable values share one stable contract.
 const (
+	CodeDependencyNeedsAttention     = "dependency_needs_attention"
 	CodeLocalDependency              = "local_dependency"
 	CodeLocalSourceUnauthorized      = "local_source_unauthorized"
 	CodeLocalSourceUnavailable       = "local_source_unavailable"
@@ -169,6 +170,7 @@ var RefusalCodes = []string{
 // application error.
 var NoticeCodes = []string{
 	"adapter_hook_skipped",
+	CodeDependencyNeedsAttention,
 	"eval_preview",
 	"eval_activation_unverified",
 	"ambiguous_legacy_git_exclusion",

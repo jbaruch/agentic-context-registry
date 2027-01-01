@@ -20,8 +20,10 @@ import (
 
 // LocalSourceError refuses local access before materialization or state changes.
 type LocalSourceError struct {
-	Code string
-	Err  error
+	Code             string
+	Err              error
+	path             string
+	storeUnavailable bool
 }
 
 func (err *LocalSourceError) Error() string { return err.Code + ": " + err.Err.Error() }
@@ -36,18 +38,20 @@ func LocalCLIError(err error) *cli.Error {
 	return &cli.Error{ExitCode: cli.ExitOperational, Code: local.Code, Message: diagnostic.Escape(err.Error()), Cause: err}
 }
 
-func localError(project, code string, declaration Declaration, err error) error {
-	install := cli.ProjectCommand(project, "acr", "install", localInstallArgument(declaration.Path))
-	advice := fmt.Sprintf("To authorize and refresh this directory, run `%s`.", install)
-	if declaration.Source != "" {
-		release := cli.ProjectCommand(project, "acr", "install", declaration.Source)
-		remove := cli.ProjectCommand(project, "acr", "uninstall", declaration.Source)
-		advice += fmt.Sprintf(" To use a release, run `%s`. To remove the dependency, run `%s`.", release, remove)
-	}
-	return &LocalSourceError{Code: code, Err: diagnostic.WithAdvice(fmt.Errorf("%s at %q: %w", declaration.Source, declaration.Path, err), advice)}
+func localNameMismatch(declaration Declaration, source string) error {
+	return &LocalSourceError{Code: cli.CodeLocalSourceChanged, Err: diagnostic.WithAdvice(fmt.Errorf("%s at %q: manifest identifies %s", declaration.Source, declaration.Path, source), "Restore the original package name or remove the old declaration before installing the renamed package")}
 }
 
-func localInstallArgument(value string) string { return "file:" + value }
+func localError(project, code string, declaration Declaration, err error) error {
+	local := &LocalSourceError{Code: code, path: declaration.Path, Err: fmt.Errorf("%s at %q: %w", declaration.Source, declaration.Path, err)}
+	// Never read an unauthorized directory here: the explicit install this
+	// prints is the only command that may, and it names any load failure.
+	advice := "To authorize and refresh this directory, run " + repairCommand(project, local)
+	if code == cli.CodeLocalSourceUnavailable {
+		advice = "Restore the local directory first. " + advice
+	}
+	return diagnostic.WithAdvice(local, advice)
+}
 
 func validateLocalPath(requested, value string) error {
 	if requested != RequestedLocal {
@@ -62,11 +66,15 @@ func validateLocalPath(requested, value string) error {
 	return nil
 }
 
-func localRoot(project, value string) (string, error) {
+func localDirectory(project, value string) string {
 	if !filepath.IsAbs(value) {
-		value = filepath.Join(project, filepath.FromSlash(value))
+		return filepath.Join(project, filepath.FromSlash(value))
 	}
-	absolute, err := filepath.Abs(value)
+	return value
+}
+
+func localRoot(project, value string) (string, error) {
+	absolute, err := filepath.Abs(localDirectory(project, value))
 	if err != nil {
 		return "", err
 	}
@@ -255,12 +263,18 @@ func materializeLocal(ctx context.Context, project string, locked LockedDependen
 	}
 	pkg, actual, cleanup, err := snapshotLocal(root)
 	if err != nil {
-		return MaterializedPackage{}, nil, localError(project, cli.CodeLocalSourceChanged, declaration, err)
+		// Authorizing again would refuse for the same reason.
+		broken := &LocalSourceError{Code: cli.CodeLocalSourceChanged, path: declaration.Path, Err: fmt.Errorf("%s at %q: %w", declaration.Source, declaration.Path, err)}
+		return MaterializedPackage{}, nil, diagnostic.WithAdvice(broken, "Nothing was written. Fix the local package first")
 	}
-	if actual.Source != locked.Source || actual.PackageVersion != locked.PackageVersion || actual.ContentHash != locked.ContentHash {
+	if !locked.matchesLocalContent(actual) {
 		return MaterializedPackage{}, nil, errors.Join(localError(project, cli.CodeLocalSourceChanged, declaration, errors.New("source content no longer matches the lock")), cleanup())
 	}
 	return pkg, cleanup, nil
+}
+
+func (locked LockedDependency) matchesLocalContent(actual LockedDependency) bool {
+	return actual.Source == locked.Source && actual.PackageVersion == locked.PackageVersion && actual.ContentHash == locked.ContentHash
 }
 
 // InstallLocal authorizes the named canonical directory, then records the real
@@ -280,11 +294,16 @@ func (service *Service) installLocal(ctx context.Context, project, localPath str
 	}
 	root, err := localRoot(project, localPath)
 	if err != nil {
-		return result, localError(project, cli.CodeLocalSourceUnavailable, Declaration{Path: localPath}, err)
+		missing := &LocalSourceError{Code: cli.CodeLocalSourceUnavailable, path: localPath, Err: fmt.Errorf("cannot open local directory %q: %w", localPath, err)}
+		return result, &packageRepair{diagnostic.WithAdvice(missing, "Nothing was written. Check the path")}
+	}
+	target, err := os.Stat(root)
+	if err != nil {
+		return result, err
 	}
 	pkg, locked, cleanup, err := snapshotLocal(root)
 	if err != nil {
-		return result, err
+		return result, &packageRepair{diagnostic.WithAdvice(err, "Nothing was written. Fix the local package first")}
 	}
 	locked.Path = localPath
 	if snapshot, ok := ctx.Value(localInstallSnapshotKey{}).(*localInstallSnapshot); ok {
@@ -313,6 +332,15 @@ func (service *Service) installLocal(ctx context.Context, project, localPath str
 		if err != nil {
 			return err
 		}
+		for _, declared := range state.Project.Dependencies {
+			if declared.Path == "" || declared.Source == locked.Source {
+				continue
+			}
+			// An unreadable path cannot be the directory being installed.
+			if info, err := os.Stat(localDirectory(project, declared.Path)); err == nil && os.SameFile(target, info) {
+				return localNameMismatch(declared, locked.Source)
+			}
+		}
 		before := cloneState(state)
 		if err := ApplyOfferedAgents(&state.Project, beforeFiles[0], invocation); err != nil {
 			return err
@@ -328,7 +356,7 @@ func (service *Service) installLocal(ctx context.Context, project, localPath str
 		if index, found := findDeclaration(state.Project.Dependencies, locked.Source); found {
 			previous := state.Project.Dependencies[index]
 			if previous.Hold != nil {
-				return diagnostic.WithAdvice(fmt.Errorf("%s has a rollback hold", locked.Source), fmt.Sprintf("run 'acr resume %s' or install its pin with --pin first", locked.Source))
+				return diagnostic.WithAdvice(fmt.Errorf("%s has a rollback hold", locked.Source), fmt.Sprintf("run `%s` or install its pin with --pin first", cli.ProjectCommand(project, "acr", "resume", locked.Source)))
 			}
 			declaration.Extra = previous.Extra
 			state.Project.Dependencies[index] = declaration

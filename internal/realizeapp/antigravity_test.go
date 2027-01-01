@@ -584,8 +584,8 @@ func TestAntigravitySkippedHookRecovery(t *testing.T) {
 		want             string
 	}{
 		{"active", []string{"codex", "antigravity"}, nil, "ACR registers this hook for codex in this realization."},
-		{"filtered", []string{"codex", "antigravity"}, []string{"antigravity"}, "Run acr realize without --agent to register this hook for the compatible agents already in agents.yaml."},
-		{"standalone", []string{"antigravity"}, nil, "Add claude-code, codex, or cursor to agents.yaml and run acr realize to register this hook for that agent."},
+		{"filtered", []string{"codex", "antigravity"}, []string{"antigravity"}, "Run {realize} without --agent to register this hook for the compatible agents already in agents.yaml."},
+		{"standalone", []string{"antigravity"}, nil, "Add claude-code, codex, or cursor to agents.yaml and run {realize} to register this hook for that agent."},
 		{"grok companion", []string{"antigravity", "grok"}, nil, "ACR registers this hook for grok in this realization."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -627,9 +627,10 @@ func TestAntigravitySkippedHookRecovery(t *testing.T) {
 						skipped = append(skipped, notice.Message)
 					}
 				}
+				recovery := strings.ReplaceAll(tc.want, "{realize}", cli.ProjectCommand(root, "acr", "realize"))
 				want := []string{
-					"Antigravity skipped " + firstSource + " hook \"end\" (session-end) because the event has no native equivalent. " + tc.want,
-					"Antigravity skipped " + firstSource + " hook \"prompt\" (user-prompt-submit) because the event has no native equivalent. " + tc.want,
+					"Antigravity skipped " + firstSource + " hook \"end\" (session-end) because the event has no native equivalent. " + recovery,
+					"Antigravity skipped " + firstSource + " hook \"prompt\" (user-prompt-submit) because the event has no native equivalent. " + recovery,
 				}
 				if !slices.Equal(skipped, want) {
 					t.Fatalf("%s: skip notices = %q, want %q", command, skipped, want)
@@ -680,7 +681,7 @@ func TestAntigravityMultipleCompanionRecovery(t *testing.T) {
 						continue
 					}
 					skipped++
-					if !strings.Contains(notice.Message, "Run acr realize without --agent") {
+					if !strings.Contains(notice.Message, "Run "+cli.ProjectCommand(root, "acr", "realize")+" without --agent") {
 						t.Fatalf("unusable recovery in %s: %s", mode, notice.Message)
 					}
 				}

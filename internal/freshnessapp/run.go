@@ -35,13 +35,8 @@ const (
 	CodeStateUnwritable = "freshness_state_unwritable"
 )
 
-// Notice is one session-start diagnostic. The CLI maps it onto its notice
-// channel without writing a normal result message.
-type Notice struct {
-	TextMessage string `json:"-"`
-	Code        string `json:"code"`
-	Message     string `json:"message"`
-}
+// Notice is one session-start diagnostic.
+type Notice = cli.Notice
 
 // Result is one throttled freshness attempt.
 type Result struct {
@@ -109,7 +104,7 @@ func NewRunner(store freshness.Store, clock freshness.Clock, checker outdatedChe
 
 var errSetupMissing = errors.New("setup has not run: agents.yaml is missing")
 
-func configuration(root string, requested freshness.Policy) (freshness.Policy, error) {
+func configuration(root string, requested freshness.Policy) (freshness.Policy, dependency.State, error) {
 	state, files, err := dependency.LoadStateFiles(root)
 	policy, _ := freshness.Resolve(state.Project.Freshness, string(requested), requested != "")
 	if err == nil && !files[0].BeforeExists && files[1].BeforeExists {
@@ -117,12 +112,12 @@ func configuration(root string, requested freshness.Policy) (freshness.Policy, e
 	} else if err == nil && policy == freshness.PolicyInstall && !files[0].BeforeExists {
 		err = errSetupMissing
 	}
-	return policy, err
+	return policy, state, err
 }
 
 // Run executes the requested policy, or the project policy when it is omitted.
 func (runner *Runner) Run(ctx context.Context, root string, requested freshness.Policy) (result Result, runErr error) {
-	policy, configErr := configuration(root, requested)
+	policy, state, configErr := configuration(root, requested)
 	result.Policy = policy
 	result.Outdated = []dependency.OutdatedDependency{}
 	if err := inspectProjectRoot(root); err != nil {
@@ -172,6 +167,13 @@ func (runner *Runner) Run(ctx context.Context, root string, requested freshness.
 		}
 		if prior.LastOutcome != freshness.OutcomeOK {
 			failure := previousFailure(prior.LastOutcome)
+			if prior.LastOutcome == freshness.OutcomeFailed {
+				if steps := dependency.RecoveryAdvice(root, state); steps != "" {
+					text := failure.Err.Error() + " No new check ran.\n" + steps
+					result.Notices = []Notice{{Code: failure.Code, Message: strings.ReplaceAll(text, "\n", "; "), TextMessage: text}}
+					return result, failure
+				}
+			}
 			retry := checkNow(root, policy)
 			if prior.LastOutcome == freshness.OutcomeConflict {
 				retry = cli.ProjectCommand(root, "acr", "realize", "--dry-run")
@@ -292,7 +294,7 @@ func projectRootNotice(root string) Notice {
 
 func projectStateLoadNotice(root string, err error) Notice {
 	if errors.Is(err, dependency.ErrMissingProjectWithLock) {
-		return noticef(CodeUpdateFailed, "agents.yaml is missing. Keep .agents/registry.lock. Restore the tracked project file with `git -C %s restore -- agents.yaml`, or recover your untracked copy from backup.", adapter.SingleQuote(root))
+		return noticef(CodeUpdateFailed, "agents.yaml is missing. Keep .agents/registry.lock. Restore the tracked project file with `%s`, or recover your untracked copy from backup.", cli.GitCommand(root, "restore", "--", "agents.yaml"))
 	}
 	if errors.Is(err, errSetupMissing) {
 		return Notice{Code: CodeUpdateFailed, Message: fmt.Sprintf("Project setup has not run. No project files changed. To set up this project, run `%s`.", cli.ProjectCommand(root, "acr", "init"))}
@@ -332,7 +334,7 @@ func failedLookup(err error) (source, command string) {
 	var resolution *dependency.ResolutionError
 	if errors.As(err, &resolution) {
 		if resolution.LatestLookup {
-			return resolution.Source, "outdated"
+			return resolution.Source, "outdated --json"
 		}
 		return resolution.Source, "install --dry-run"
 	}
@@ -340,15 +342,6 @@ func failedLookup(err error) (source, command string) {
 }
 
 func (failure *RunError) notice(root string, policy freshness.Policy) Notice {
-	var local *dependency.LocalSourceError
-	if errors.As(failure.Err, &local) {
-		return Notice{Code: failure.Code, Message: failure.Err.Error()}
-	}
-	var pinRequired *dependency.TesslPinRequiredError
-	if errors.As(failure.Err, &pinRequired) {
-		packageRef := pinRequired.Source + "@" + pinRequired.Requested
-		return Notice{Code: failure.Code, Message: fmt.Sprintf("Tessl dependency %s has no content pin. Restore the reviewed lock or explicitly run `%s`.", packageRef, cli.ProjectCommand(root, "acr", "install", packageRef))}
-	}
 	if failure.Code == CodeConflict {
 		target := ""
 		var malformed *adapter.MalformedOutputError
@@ -363,12 +356,15 @@ func (failure *RunError) notice(root string, policy freshness.Policy) Notice {
 		message := fmt.Sprintf("Freshness could not replay the locked Tessl snapshot: %s. Retry the exact check with `%s`.", replay, cli.ProjectCommand(root, "acr", "check"))
 		return Notice{Code: failure.Code, Message: message}
 	}
+	if text := diagnostic.AdviceText(failure.Err); failure.Code == CodeUpdateFailed && text != "" {
+		return Notice{Code: failure.Code, Message: diagnostic.Escape(failure.Err.Error()), TextMessage: text}
+	}
 	if failure.Code != CodeOffline {
 		return failureNotice(failure.Code, root, policy)
 	}
 	source, command := failedLookup(failure.Err)
 	if policy == freshness.PolicyOutdated {
-		command = "outdated"
+		command = "outdated --json"
 	}
 	registry := "the dependency registry"
 	var github *dependency.RemoteError
@@ -389,7 +385,7 @@ func checkNow(root string, policy freshness.Policy) string {
 	if policy == freshness.PolicyInstall {
 		return cli.ProjectCommand(root, acrExecutable(), "install", "--dry-run")
 	}
-	return cli.ProjectCommand(root, acrExecutable(), "outdated")
+	return cli.ProjectCommand(root, acrExecutable(), "outdated", "--json")
 }
 
 func acrExecutable() string {

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/migrate"
 )
 
@@ -35,7 +36,7 @@ const (
 // effective difference. Every other gate here is untouched by acceptance.
 // reviewable is the offered token's coverage. CompareEffective reports at
 // most one difference per artifact, so that coverage also scopes the remedy.
-func coverageBlockers(inventory migrate.Report, diffs []migrate.EffectiveDiff, accepted, reviewable migrate.AcceptedSet) []migrate.Blocker {
+func coverageBlockers(projectDirectory string, inventory migrate.Report, diffs []migrate.EffectiveDiff, accepted, reviewable migrate.AcceptedSet) []migrate.Blocker {
 	var blockers []migrate.Blocker
 	for _, agent := range inventory.Agents {
 		if agent.Covered {
@@ -43,13 +44,13 @@ func coverageBlockers(inventory migrate.Report, diffs []migrate.EffectiveDiff, a
 		}
 		blockers = append(blockers, migrate.Blocker{
 			Code: blockerUncoveredAgent, ID: agent.ID, Detail: "evidence: " + strings.Join(agent.Evidence, ", "),
-			Remedy: "if you no longer use this package, remove its Tessl-generated native output outside the Tessl installation, then rerun acr migrate tessl --finalize; otherwise keep Tessl installed and do not finalize",
+			Remedy: "if you no longer use this package, remove its Tessl-generated native output outside the Tessl installation, then rerun " + migrationCommand(projectDirectory, "--finalize") + "; otherwise keep Tessl installed and do not finalize",
 		})
 	}
 	for _, record := range inventory.Ambiguous {
 		blockers = append(blockers, migrate.Blocker{
 			Code: blockerAmbiguousPath, Path: record.Path, Detail: record.Reason,
-			Remedy: fmt.Sprintf("resolve the reported path %s by hand so ACR can prove who owns it, then re-run 'acr migrate tessl --finalize'", migrate.DiagnosticToken(record.Path)),
+			Remedy: fmt.Sprintf("resolve the reported path %s by hand so ACR can prove who owns it, then re-run '%s'", migrate.DiagnosticToken(record.Path), migrationCommand(projectDirectory, "--finalize")),
 		})
 	}
 	for _, pkg := range inventory.Packages {
@@ -63,20 +64,20 @@ func coverageBlockers(inventory migrate.Report, diffs []migrate.EffectiveDiff, a
 				blockers = append(blockers, migrate.Blocker{
 					Code: blockerUnsupportedArtif, Kind: artifact.Kind, ID: id,
 					Detail: "ACR has no equivalent for this artifact",
-					Remedy: "keep Tessl installed and do not finalize; to finalize, remove this unsupported artifact in the source package, reinstall or update through Tessl, then rerun acr migrate tessl --finalize",
+					Remedy: "keep Tessl installed and do not finalize; to finalize, remove this unsupported artifact in the source package, reinstall or update through Tessl, then rerun " + migrationCommand(projectDirectory, "--finalize"),
 				})
 				continue
 			}
 			if len(artifact.Lossy) != 0 && !accepted.Covers(pkg.TesslIdentity, artifact.Kind, artifact.ID) {
 				blockers = append(blockers, migrate.Blocker{
 					Code: blockerLossyArtifact, Kind: artifact.Kind, ID: id, Detail: strings.Join(artifact.Lossy, ", "),
-					Remedy: "keep Tessl installed and do not finalize; to finalize, remove this lossy artifact in the source package, reinstall or update through Tessl, then rerun acr migrate tessl --finalize",
+					Remedy: "keep Tessl installed and do not finalize; to finalize, remove this lossy artifact in the source package, reinstall or update through Tessl, then rerun " + migrationCommand(projectDirectory, "--finalize"),
 				})
 			}
 			if artifact.Classification == "ambiguous" {
 				blockers = append(blockers, migrate.Blocker{
 					Code: blockerAmbiguousArtifac, Kind: artifact.Kind, ID: id,
-					Remedy: "resolve the reported ambiguity in the source package or its native output, reinstall or regenerate through Tessl as needed, then rerun acr migrate tessl --finalize",
+					Remedy: "resolve the reported ambiguity in the source package or its native output, reinstall or regenerate through Tessl as needed, then rerun " + migrationCommand(projectDirectory, "--finalize"),
 				})
 			}
 		}
@@ -88,7 +89,7 @@ func coverageBlockers(inventory migrate.Report, diffs []migrate.EffectiveDiff, a
 		const cause = "ACR's realization differs from Tessl's for this artifact"
 		remedy := "reconcile the difference before finalizing"
 		if reviewable.Covers(diff.Package, diff.Kind, diff.ID) {
-			remedy += ", or accept the reviewed change with 'acr migrate tessl --finalize --accept-reviewed-changes <token>' using the token this report's acceptance block carries"
+			remedy += ", or accept the reviewed change with '" + migrationCommand(projectDirectory, "--finalize", "--accept-reviewed-changes", "<token>") + "' using the token from this report's acceptance block and repeating your original mapping options"
 		}
 		blockers = append(blockers, migrate.Blocker{
 			Code: blockerEffectiveDiff, Kind: diff.Kind, ID: diff.Package + "/" + diff.Kind + "/" + diff.ID, Detail: diff.Reason,
@@ -101,15 +102,19 @@ func coverageBlockers(inventory migrate.Report, diffs []migrate.EffectiveDiff, a
 // staleAcceptanceBlocker refuses evidence that does not describe this project.
 // offered is the bundle the run itself computed, so an empty token means the
 // project has nothing to accept and any token supplied against it is stale.
-func staleAcceptanceBlocker(offered migrate.Acceptance) migrate.Blocker {
+func staleAcceptanceBlocker(projectDirectory string, offered migrate.Acceptance) migrate.Blocker {
 	detail := "the reviewed evidence changed after this token was issued"
-	remedy := "re-run 'acr migrate tessl --finalize --dry-run' to review the current changes, then pass the acceptance token it reports to --accept-reviewed-changes"
+	remedy := "re-run '" + migrationCommand(projectDirectory, "--finalize", "--dry-run") + "' with your original mapping options to review the current changes, then repeat those options with the new --accept-reviewed-changes token"
 	if offered.Token == "" {
 		detail = "this project has no reviewed difference to accept"
-		remedy = "rerun acr migrate tessl --finalize without --accept-reviewed-changes; this project has no reviewed difference to accept"
+		remedy = "rerun " + migrationCommand(projectDirectory, "--finalize") + " with your original mapping options and without --accept-reviewed-changes; this project has no reviewed difference to accept"
 	}
 	return migrate.Blocker{
 		Code: blockerAcceptanceStale, Detail: detail,
 		Remedy: remedy,
 	}
+}
+
+func migrationCommand(project string, flags ...string) string {
+	return cli.ProjectCommand(project, append([]string{"acr", "migrate", "tessl"}, flags...)...)
 }

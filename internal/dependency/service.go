@@ -36,6 +36,7 @@ func (err *ResolutionError) Unwrap() error { return err.Err }
 // VendorUsageError rejects lifecycle commands whose remote semantics do not
 // apply to a local migration source.
 type VendorUsageError struct {
+	project string
 	Source  string
 	Command string
 }
@@ -43,8 +44,8 @@ type VendorUsageError struct {
 func (err *VendorUsageError) Error() string       { return err.message(false) }
 func (err *VendorUsageError) TextMessage() string { return err.message(true) }
 func (err *VendorUsageError) message(human bool) string {
-	const format = "acr %s cannot mutate vendored dependency %s directly\nuse 'acr migrate tessl --vendor-unmapped' to rebuild local package state or map it to GitHub"
-	return diagnostic.Messagef(human, format, err.Command, err.Source)
+	const format = "acr %s cannot mutate vendored dependency %s directly\nuse `%s` to rebuild local package state or map it to GitHub"
+	return diagnostic.Messagef(human, format, err.Command, err.Source, cli.ProjectCommand(err.project, "acr", "migrate", "tessl", "--vendor-unmapped"))
 }
 
 // NewService constructs dependency project operations that honor the rollback
@@ -65,6 +66,7 @@ func NewServiceWithHoldPolicy(resolver *Resolver, holds HoldPolicy) *Service {
 // ChangeResult describes a mutating dependency operation.
 type ChangeResult struct {
 	Changed      bool               `json:"changed"`
+	FollowUp     string             `json:"followUp,omitempty"`
 	Dependencies []LockedDependency `json:"dependencies"`
 	Held         []string           `json:"held,omitempty"`
 	Resumed      []string           `json:"resumed,omitempty"`
@@ -109,6 +111,8 @@ type VersionChange struct {
 
 // DependencyStatus pairs requested policy with its optional immutable lock.
 type DependencyStatus struct {
+	authorized         bool
+	Problem            string            `json:"problem,omitempty"`
 	Declaration        Declaration       `json:"declaration"`
 	LocalAuthorization string            `json:"localAuthorization,omitempty"`
 	Locked             *LockedDependency `json:"locked,omitempty"`
@@ -134,6 +138,8 @@ const (
 
 // OutdatedDependency reports one latest declaration that has advanced.
 type OutdatedDependency struct {
+	Problem            string         `json:"problem,omitempty"`
+	UpdateCommand      string         `json:"updateCommand,omitempty"`
 	Source             string         `json:"source"`
 	Path               string         `json:"path,omitempty"`
 	Status             OutdatedStatus `json:"status"`
@@ -147,6 +153,7 @@ type OutdatedDependency struct {
 	Notice             string         `json:"notice,omitempty"`
 
 	noticeText string
+	status     DependencyStatus
 }
 
 // NoticeText is the text form of Notice, with its advice on separate lines.
@@ -172,13 +179,13 @@ func (service *Service) InstallIfMissing(ctx context.Context, root, source, requ
 	return service.install(ctx, root, source, requested, DowngradeUnset, dryRun, true, nil)
 }
 
-func validateInstallSource(source, requested string) error {
+func validateInstallSource(project, source, requested string) error {
 	scheme, err := remoteSourceScheme(source)
 	if err != nil {
 		return err
 	}
 	if scheme == SchemeVendor {
-		return vendorMutationError(source, "install")
+		return &VendorUsageError{project: project, Source: source, Command: "install"}
 	}
 	if scheme == SchemeNPM || scheme == SchemeSkillsSH || scheme == SchemeTessl {
 		if err := validateRequestedForScheme(scheme, requested); err != nil {
@@ -191,7 +198,7 @@ func validateInstallSource(source, requested string) error {
 }
 
 func (service *Service) install(ctx context.Context, root, source, requested string, choice DowngradeChoice, dryRun, ifMissing bool, invocation *cli.Invocation) (ChangeResult, error) {
-	if err := validateInstallSource(source, requested); err != nil {
+	if err := validateInstallSource(cli.RecoveryProject(ctx, root), source, requested); err != nil {
 		return ChangeResult{}, err
 	}
 	if strings.HasPrefix(source, "skills-sh:") && choice == DowngradeHold {
@@ -230,7 +237,7 @@ func (service *Service) install(ctx context.Context, root, source, requested str
 		if ifMissing {
 			declaration, refresh = previous, false
 		} else {
-			declaration, refresh, err = applyDowngradeChoice(previous, lockFor(state, source), declaration, choice)
+			declaration, refresh, err = applyDowngradeChoice(cli.RecoveryProject(ctx, root), previous, lockFor(state, source), declaration, choice)
 			if err != nil {
 				return ChangeResult{}, err
 			}
@@ -245,7 +252,7 @@ func (service *Service) install(ctx context.Context, root, source, requested str
 		state.Project.Dependencies[index] = declaration
 	} else {
 		if choice != DowngradeUnset {
-			return ChangeResult{}, diagnostic.WithAdvice(fmt.Errorf("%s is not declared, so --%s has nothing to roll back", source, choice), fmt.Sprintf("run 'acr install %s' first", source))
+			return ChangeResult{}, diagnostic.WithAdvice(fmt.Errorf("%s is not declared, so --%s has nothing to roll back", source, choice), fmt.Sprintf("run `%s` first", cli.ProjectCommand(cli.RecoveryProject(ctx, root), "acr", "install", source)))
 		}
 		refresh = true
 		state.Project.Dependencies = append(state.Project.Dependencies, declaration)
@@ -254,6 +261,7 @@ func (service *Service) install(ctx context.Context, root, source, requested str
 		return ChangeResult{}, err
 	}
 	selection := resolveSelection{installSource: source, ifMissing: ifMissing, explicitHold: choice == DowngradeHold}
+	selection.pinOnly = invocation != nil && invocation.LockOnly && strings.HasPrefix(source, "tessl:") && !ifMissing
 	state, outcome, err := service.resolveState(ctx, root, state, map[string]bool{source: refresh}, selection)
 	if err != nil {
 		return ChangeResult{}, err
@@ -286,7 +294,7 @@ func (service *Service) install(ctx context.Context, root, source, requested str
 				return ChangeResult{}, err
 			}
 		}
-		return ChangeResult{Changed: changed, Dependencies: state.Lock.Dependencies, Held: outcome.held, Notices: outcome.notices, noticeTexts: outcome.noticeTexts, proposed: &state}, nil
+		return ChangeResult{Changed: changed, Dependencies: state.Lock.Dependencies, Held: outcome.held, Notices: outcome.notices, noticeTexts: outcome.noticeTexts, tesslPins: outcome.tesslPins, proposed: &state}, nil
 	}
 	// Selected GitHub and npm installs reserve the recoverable publication slot.
 	// Ordinary setup may write its state beside a disjoint native journal.
@@ -377,8 +385,11 @@ func (service *Service) reconcile(ctx context.Context, root string, dryRun bool,
 		if declaration.Requested == "latest" || declaration.Requested == RequestedLocal {
 			refresh[declaration.Source] = true
 		} else if strings.HasPrefix(declaration.Source, "tessl:") {
-			if pin := lockFor(state, declaration.Source); pin == nil || pin.Requested != declaration.Requested {
-				return ChangeResult{}, &TesslPinRequiredError{Source: declaration.Source, Requested: declaration.Requested}
+			pin := lockFor(state, declaration.Source)
+			if pin == nil && !selection.installLatest && state.Project.Freshness == string(cli.FreshnessInstall) {
+				refresh[declaration.Source] = true
+			} else if pin == nil {
+				return ChangeResult{}, missingPin(cli.RecoveryProject(ctx, root), declaration)
 			}
 		}
 	}
@@ -415,7 +426,7 @@ func (service *Service) reconcile(ctx context.Context, root string, dryRun bool,
 			return ChangeResult{}, err
 		}
 	}
-	result := ChangeResult{Changed: changed, Dependencies: state.Lock.Dependencies, Held: outcome.held, Notices: outcome.notices, noticeTexts: outcome.noticeTexts, proposed: &state}
+	result := ChangeResult{Changed: changed, Dependencies: state.Lock.Dependencies, Held: outcome.held, Notices: outcome.notices, noticeTexts: outcome.noticeTexts, tesslPins: outcome.tesslPins, proposed: &state}
 	if selection.installLatest {
 		result.Versions = versionChanges(before, state, "")
 	}
@@ -432,7 +443,7 @@ func (service *Service) Update(ctx context.Context, root, source string, dryRun 
 			return ChangeResult{}, err
 		}
 		if scheme == SchemeVendor {
-			return ChangeResult{}, vendorMutationError(source, "update")
+			return ChangeResult{}, &VendorUsageError{project: cli.RecoveryProject(ctx, root), Source: source, Command: "update"}
 		}
 	}
 	project, err := openStateRoot(root)
@@ -511,7 +522,7 @@ func (service *Service) Resume(ctx context.Context, root, source string, dryRun 
 		return ChangeResult{}, err
 	}
 	if scheme == SchemeVendor {
-		return ChangeResult{}, vendorMutationError(source, "resume")
+		return ChangeResult{}, &VendorUsageError{project: cli.RecoveryProject(ctx, root), Source: source, Command: "resume"}
 	}
 	project, err := openStateRoot(root)
 	if err != nil {
@@ -544,34 +555,35 @@ func (service *Service) Resume(ctx context.Context, root, source string, dryRun 
 			return ChangeResult{}, err
 		}
 	}
-	return ChangeResult{Changed: changed, Dependencies: state.Lock.Dependencies, Held: outcome.held, Resumed: []string{source}, Notices: outcome.notices, noticeTexts: outcome.noticeTexts, tesslPins: outcome.tesslPins}, nil
+	return ChangeResult{Changed: changed, Dependencies: state.Lock.Dependencies, Held: outcome.held, Resumed: []string{source}, Notices: outcome.notices, noticeTexts: outcome.noticeTexts, tesslPins: outcome.tesslPins, proposed: &state}, nil
 }
 
 // List returns stable declaration and lock status without network access.
 func (service *Service) List(root string) ([]DependencyStatus, error) {
+	report, err := loadDependencyList(root)
+	return report.rows, err
+}
+
+type dependencyList struct {
+	rows     []DependencyStatus
+	recovery string
+}
+
+func loadDependencyList(root string) (dependencyList, error) {
 	state, err := LoadState(root)
 	if err != nil {
-		return nil, err
+		return dependencyList{}, err
 	}
-	statuses := make([]DependencyStatus, 0, len(state.Project.Dependencies))
-	for _, declaration := range state.Project.Dependencies {
-		status := DependencyStatus{Declaration: declaration}
-		if declaration.Requested == RequestedLocal {
-			status.LocalAuthorization, status.localAuthorizationText = LocalNotice(root, declaration)
-		}
-		if index, exists := findLock(state.Lock.Dependencies, declaration.Source); exists {
-			locked := state.Lock.Dependencies[index]
-			status.Locked = &locked
-		}
-		statuses = append(statuses, status)
-	}
-	return statuses, nil
+	return projectNextSteps(root, state), nil
 }
 
 // OutdatedReport carries the rows an update would act on alongside the two
 // declaration counts a renderer needs to tell an empty project from one whose
 // latest dependencies were all checked and found current.
 type OutdatedReport struct {
+	// Recovery names the prerequisite repair before any package action.
+	Recovery string `json:"-"`
+
 	// Declared counts every dependency in the project file.
 	Declared int
 	// LatestTracked counts the declarations a latest lookup was performed
@@ -592,28 +604,30 @@ func (service *Service) Outdated(ctx context.Context, root string) ([]OutdatedDe
 
 // OutdatedReport is Outdated with the declaration counts retained.
 func (service *Service) OutdatedReport(ctx context.Context, root string) (OutdatedReport, error) {
-	state, err := LoadState(root)
+	root = cli.RecoveryProject(ctx, root)
+	list, err := loadDependencyList(root)
 	if err != nil {
 		return OutdatedReport{}, err
 	}
-	report := OutdatedReport{Declared: len(state.Project.Dependencies)}
+	return service.outdatedReport(ctx, root, list)
+}
+
+func (service *Service) outdatedReport(ctx context.Context, root string, list dependencyList) (OutdatedReport, error) {
+	report := OutdatedReport{Declared: len(list.rows), Recovery: list.recovery}
 	var result []OutdatedDependency
-	for _, declaration := range state.Project.Dependencies {
-		if declaration.Requested == RequestedLocal {
-			item := OutdatedDependency{Source: declaration.Source, Path: declaration.Path, Status: OutdatedLocal}
-			item.Notice, item.noticeText = LocalNotice(root, declaration)
-			if locked := lockFor(state, declaration.Source); locked != nil {
-				item.CurrentTag = locked.PackageVersion
-				item.CurrentContentHash = locked.ContentHash
+	for _, status := range list.rows {
+		declaration := status.Declaration
+		existing := status.Locked
+		item := OutdatedDependency{Source: declaration.Source, status: status, Problem: status.Problem}
+		if declaration.Requested == RequestedLocal || declaration.Requested == "vendored" {
+			item.Status = OutdatedVendored
+			if declaration.Requested == RequestedLocal {
+				item.Status = OutdatedLocal
+				item.Path = declaration.Path
+				item.Notice, item.noticeText = status.LocalAuthorization, status.localAuthorizationText
 			}
-			result = append(result, item)
-			continue
-		}
-		if scheme, _ := SourceScheme(declaration.Source); scheme == SchemeVendor {
-			item := OutdatedDependency{Source: declaration.Source, Status: OutdatedVendored}
-			if index, exists := findLock(state.Lock.Dependencies, declaration.Source); exists {
-				item.CurrentTag = state.Lock.Dependencies[index].PackageVersion
-				item.CurrentContentHash = state.Lock.Dependencies[index].ContentHash
+			if existing != nil {
+				item.CurrentTag, item.CurrentContentHash = existing.PackageVersion, existing.ContentHash
 			}
 			result = append(result, item)
 			continue
@@ -626,9 +640,9 @@ func (service *Service) OutdatedReport(ctx context.Context, root string) (Outdat
 		if err != nil {
 			return OutdatedReport{}, &ResolutionError{Source: declaration.Source, LatestLookup: true, Err: err}
 		}
-		existing := lockFor(state, declaration.Source)
+		item.Status = OutdatedUpdate
 		if candidate.commit != "" {
-			item := OutdatedDependency{Source: declaration.Source, Status: OutdatedUpdate, LatestCommit: candidate.commit}
+			item.LatestCommit = candidate.commit
 			if existing != nil {
 				if existing.Commit == candidate.commit {
 					continue
@@ -639,7 +653,7 @@ func (service *Service) OutdatedReport(ctx context.Context, root string) (Outdat
 			continue
 		}
 		if version := candidate.packageVersion(); version != "" {
-			item := OutdatedDependency{Source: declaration.Source, Status: OutdatedUpdate, LatestTag: version}
+			item.LatestTag = version
 			if existing != nil {
 				item.CurrentTag = existing.PackageVersion
 			}
@@ -647,8 +661,9 @@ func (service *Service) OutdatedReport(ctx context.Context, root string) (Outdat
 				item.Status, item.Hold = OutdatedHeld, cloneHold(hold)
 				if tagStrictlyNewer(version, hold.Rejected) {
 					item.Status = OutdatedBeyondBarrier
-					item.ResumeCommand = "acr resume " + declaration.Source
-					item.Notice, item.noticeText = resumeSuggestion(ctx, declaration.Source, hold, version)
+					if report.Recovery == "" {
+						item.describeResume(root)
+					}
 				}
 			} else {
 				if err := checkVersionRegression(existing, version); err != nil {
@@ -662,12 +677,12 @@ func (service *Service) OutdatedReport(ctx context.Context, root string) (Outdat
 			continue
 		}
 		release := candidate.github
-		outdated := OutdatedDependency{Source: declaration.Source, Status: OutdatedUpdate, LatestTag: release.Tag, LatestCommit: commit}
+		item.LatestTag, item.LatestCommit = release.Tag, commit
 		current := false
 		if existing != nil {
-			outdated.CurrentTag = existing.Tag
-			outdated.CurrentCommit = existing.Commit
-			current = outdated.CurrentCommit == outdated.LatestCommit && outdated.CurrentTag == outdated.LatestTag && existing.ReleaseID == release.ID
+			item.CurrentTag = existing.Tag
+			item.CurrentCommit = existing.Commit
+			current = item.CurrentCommit == item.LatestCommit && item.CurrentTag == item.LatestTag && existing.ReleaseID == release.ID
 		}
 		if current && declaration.Hold == nil {
 			continue
@@ -680,10 +695,10 @@ func (service *Service) OutdatedReport(ctx context.Context, root string) (Outdat
 			// to discard it. Other policies decide for themselves.
 			decision.Skip = true
 			if beyondBarrier(release, existing, hold) {
-				decision.Notice, decision.NoticeText = resumeSuggestion(ctx, declaration.Source, hold, release.Tag)
+				decision.Notice, decision.NoticeText = resumeSuggestion(root, declaration.Source, hold, release.Tag)
 			}
 		} else {
-			decision, err = service.holds.Resolve(ctx, declaration, existing, release)
+			decision, err = service.holdsFor(root).Resolve(ctx, declaration, existing, release)
 		}
 		if err != nil {
 			return OutdatedReport{}, &ResolutionError{Source: declaration.Source, Err: fmt.Errorf("resolve hold for %s: %w", declaration.Source, err)}
@@ -692,22 +707,31 @@ func (service *Service) OutdatedReport(ctx context.Context, root string) (Outdat
 			return OutdatedReport{}, fmt.Errorf("resolve hold for %s: decision cannot both skip and pin", declaration.Source)
 		}
 		if decision.Skip || decision.Pin != nil {
-			outdated.Status = OutdatedHeld
-			outdated.Hold = cloneHold(declaration.Hold)
+			item.Status = OutdatedHeld
+			item.Hold = cloneHold(declaration.Hold)
 			if decision.Notice != "" {
-				outdated.Status = OutdatedBeyondBarrier
-				outdated.ResumeCommand = "acr resume " + declaration.Source
-				outdated.Notice, outdated.noticeText = decision.Notice, decision.NoticeText
+				item.Status = OutdatedBeyondBarrier
+				if report.Recovery == "" {
+					item.describeResume(root)
+					if !projectPolicy {
+						item.Notice, item.noticeText = decision.Notice, decision.NoticeText
+					}
+				}
 			}
-			result = append(result, outdated)
+			result = append(result, item)
 			continue
 		}
 		if current {
 			continue
 		}
-		result = append(result, outdated)
+		result = append(result, item)
 	}
 	sort.Slice(result, func(left, right int) bool { return result[left].Source < result[right].Source })
+	for i := range result {
+		if result[i].Status == OutdatedUpdate && report.Recovery == "" {
+			result[i].UpdateCommand = result[i].ActionCommand(root)
+		}
+	}
 	report.Dependencies = result
 	return report, nil
 }
@@ -756,6 +780,7 @@ type resolveOutcome struct {
 type resolveSelection struct {
 	installLatest     bool
 	installSource     string
+	pinOnly           bool
 	ifMissing         bool
 	explicitHold      bool
 	allowTesslUpdates bool // Only explicit update or resume, and only for refresh entries.
@@ -764,6 +789,7 @@ type resolveSelection struct {
 func (service *Service) resolveState(ctx context.Context, root string, state State, refresh map[string]bool, selections ...resolveSelection) (State, resolveOutcome, error) {
 	locks := make([]LockedDependency, 0, len(state.Project.Dependencies))
 	var outcome resolveOutcome
+	project := cli.RecoveryProject(ctx, root)
 	var selection resolveSelection
 	if len(selections) > 0 {
 		selection = selections[0]
@@ -785,8 +811,13 @@ func (service *Service) resolveState(ctx context.Context, root string, state Sta
 				continue
 			}
 			installLatest := selection.installLatest || state.Project.Freshness == string(cli.FreshnessInstall)
-			if existing != nil || selection.ifMissing || selection.allowTesslUpdates || declaration.Requested != "latest" || !installLatest {
-				return State{}, resolveOutcome{}, &TesslPinRequiredError{Source: declaration.Source, Requested: declaration.Requested}
+			canResolve := installLatest && (declaration.Requested == "latest" || refreshRequested)
+			if existing == nil && selection.pinOnly && !canResolve {
+				// Save the selected snapshot without accepting its unreviewed siblings.
+				continue
+			}
+			if existing != nil || selection.ifMissing || selection.allowTesslUpdates || !canResolve {
+				return State{}, resolveOutcome{}, missingPin(project, declaration)
 			}
 		}
 		if declaration.Requested == RequestedLocal {
@@ -801,13 +832,13 @@ func (service *Service) resolveState(ctx context.Context, root string, state Sta
 			}
 			pkg, locked, cleanup, err := snapshotLocal(sourceRoot)
 			if err != nil {
-				return State{}, resolveOutcome{}, err
+				return State{}, resolveOutcome{}, &packageRepair{diagnostic.WithAdvice(fmt.Errorf("%s at %q: %w", declaration.Source, declaration.Path, err), "Nothing was written. Fix the local package first")}
 			}
 			if err := releaseVerified(ctx, locked.Source, locked.ContentHash, pkg, cleanup); err != nil {
 				return State{}, resolveOutcome{}, err
 			}
 			if locked.Source != declaration.Source {
-				return State{}, resolveOutcome{}, localError(root, cli.CodeLocalSourceChanged, declaration, fmt.Errorf("manifest identifies %s", cli.DiagnosticToken(locked.Source)))
+				return State{}, resolveOutcome{}, localNameMismatch(declaration, locked.Source)
 			}
 			locked.Path = declaration.Path
 			locks = append(locks, locked)
@@ -815,16 +846,9 @@ func (service *Service) resolveState(ctx context.Context, root string, state Sta
 			continue
 		}
 		if scheme, _ := SourceScheme(declaration.Source); scheme == SchemeVendor {
-			if index, exists := findLock(state.Lock.Dependencies, declaration.Source); exists {
-				locked := state.Lock.Dependencies[index]
-				if locked.Requested == declaration.Requested {
-					locks = append(locks, locked)
-					continue
-				}
-			}
-			locked, err := rebuildVendorLock(root, declaration)
+			_, locked, err := readVendor(root, declaration.Source, lockFor(state, declaration.Source))
 			if err != nil {
-				return State{}, resolveOutcome{}, err
+				return State{}, resolveOutcome{}, &packageRepair{diagnostic.WithAdvice(fmt.Errorf("%s: %w", declaration.Source, err), restoreVendor)}
 			}
 			locks = append(locks, locked)
 			continue
@@ -856,7 +880,7 @@ func (service *Service) resolveState(ctx context.Context, root string, state Sta
 				var decision HoldDecision
 				if version := candidate.packageVersion(); version != "" {
 					if hold := declaration.Hold; hold != nil {
-						decision, err = (projectHolds{resolver: service.resolver}).resolve(ctx, declaration, existing, version, tagStrictlyNewer(version, hold.Rejected))
+						decision, err = (projectHolds{resolver: service.resolver, project: project}).resolve(ctx, declaration, existing, version, tagStrictlyNewer(version, hold.Rejected))
 					} else {
 						err = checkVersionRegression(existing, version)
 						if tessl && existing != nil && sameVersionPrecedence(existing.PackageVersion, version) {
@@ -865,7 +889,7 @@ func (service *Service) resolveState(ctx context.Context, root string, state Sta
 						}
 					}
 				} else if candidate.commit == "" {
-					decision, err = service.holds.Resolve(ctx, declaration, existing, candidate.github)
+					decision, err = service.holdsFor(project).Resolve(ctx, declaration, existing, candidate.github)
 				}
 				if decision.Notice != "" {
 					outcome.notices = append(outcome.notices, decision.Notice)
@@ -937,10 +961,6 @@ func (service *Service) resolveState(ctx context.Context, root string, state Sta
 	sortState(&state.Project, &state.Lock)
 	sort.Strings(outcome.held)
 	return state, outcome, nil
-}
-
-func vendorMutationError(source, command string) error {
-	return &VendorUsageError{Source: source, Command: command}
 }
 
 func validateHeldPin(declaration Declaration, locked LockedDependency) error {

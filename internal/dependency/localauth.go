@@ -105,14 +105,22 @@ func readAuthorization(filename string) (data []byte, err error) {
 	return directory.read(filepath.Base(filename))
 }
 
+func localStoreError(declaration Declaration, cause error) error {
+	err := fmt.Errorf("%s at %q: %w", declaration.Source, declaration.Path, cause)
+	return &LocalSourceError{Code: cli.CodeLocalSourceUnauthorized, storeUnavailable: true, Err: diagnostic.WithAdvice(err, "Correct the authorization store location or permissions, then retry")}
+}
+
 func authorizeLocal(project string, declaration Declaration) (string, error) {
 	filename, identity, err := localAuthorizationPath(project, declaration.Source)
 	if err != nil {
-		return "", localError(project, cli.CodeLocalSourceUnauthorized, declaration, err)
+		return "", localStoreError(declaration, err)
 	}
 	data, err := readAuthorization(filename)
 	if err != nil {
-		return "", localError(project, cli.CodeLocalSourceUnauthorized, declaration, err)
+		if !errors.Is(err, os.ErrNotExist) {
+			return "", localStoreError(declaration, err)
+		}
+		return "", localError(project, cli.CodeLocalSourceUnauthorized, declaration, fmt.Errorf("directory is not authorized on this machine: %w", err))
 	}
 	var record localAuthorization
 	decoder := json.NewDecoder(bytes.NewReader(data))
@@ -132,7 +140,7 @@ func authorizeLocal(project string, declaration Declaration) (string, error) {
 		return "", localError(project, cli.CodeLocalSourceUnavailable, declaration, err)
 	}
 	if withinDirectory(root, filename) {
-		return "", localError(project, cli.CodeLocalSourceUnauthorized, declaration, errors.New("ACR_STATE_HOME must be outside the local source tree"))
+		return "", localStoreError(declaration, errors.New("ACR_STATE_HOME must be outside the local source tree"))
 	}
 	if record.SourceRoot != localDigest("acr-local-source-v1\x00"+root) {
 		return "", localError(project, cli.CodeLocalSourceUnauthorized, declaration, errors.New("authorization named a different canonical directory"))
@@ -143,11 +151,20 @@ func authorizeLocal(project string, declaration Declaration) (string, error) {
 // LocalNotice reports authorization without adopting content or accessing a
 // network. The text form puts the advice on its own line.
 func LocalNotice(project string, declaration Declaration) (message, text string) {
+	_, err := authorizeLocal(project, declaration)
+	return localNotice(declaration, true, err)
+}
+
+func localNotice(declaration Declaration, locked bool, err error) (message, text string) {
 	status := "authorized on this machine"
-	if _, err := authorizeLocal(project, declaration); err != nil {
-		status = "not authorized on this machine; " + err.Error()
+	if err != nil {
+		status = "not authorized on this machine; " + diagnostic.Escape(err.Error())
 	}
-	message = fmt.Sprintf("%s is installed from local path %q (%s). Local dependency state is user/machine-specific", declaration.Source, declaration.Path, status)
+	verb := "declared"
+	if locked {
+		verb = "installed"
+	}
+	message = fmt.Sprintf("%s is %s from local path %q (%s). Local dependency state is user/machine-specific", declaration.Source, verb, declaration.Path, status)
 	const advice = "do not commit this local row."
 	return message + "; " + advice, diagnostic.Escape(message) + "\n" + advice
 }

@@ -198,8 +198,8 @@ func TestCLINPMFreshnessOfflineRecovery(t *testing.T) {
 		name, policy, requested, retry, lookup string
 		missingLock                            bool
 	}{
-		{"outdated latest", "outdated", "latest", "outdated", "look up stable versions", false},
-		{"install latest", "install", "latest", "outdated", "look up stable versions", false},
+		{"outdated latest", "outdated", "latest", "outdated --json", "look up stable versions", false},
+		{"install latest", "install", "latest", "outdated --json", "look up stable versions", false},
 		{"install exact", "install", "1.2.0", "check", "look up exact version", false},
 		{"install unresolved exact", "install", "1.2.0", "install --dry-run", "look up exact version", true},
 	} {
@@ -244,8 +244,23 @@ func TestCLINPMFreshnessOfflineRecovery(t *testing.T) {
 			args := []string{"freshness", "run", "--project", project.root, "--json"}
 			if tc.requested != "latest" {
 				stdout, stderr, status := runACR(t, binary, append(args, "--policy", "outdated"), env)
-				if status != 0 || stderr != "" || calls.Load() != 0 || len(journeyResult(t, stdout)["outdated"].([]any)) != 0 {
+				result := journeyResult(t, stdout)
+				if status != 0 || stderr != "" || calls.Load() != 0 || len(result["outdated"].([]any)) != 0 {
 					t.Fatalf("outdated exact pin exit %d, requests %d, stdout %q, stderr %q", status, calls.Load(), stdout, stderr)
+				}
+				notices, _ := result["notices"].([]any)
+				if tc.missingLock {
+					if len(notices) != 1 {
+						t.Fatalf("missing lock notices = %v", notices)
+					}
+					notice := notices[0].(map[string]any)
+					message, _ := notice["message"].(string)
+					if notice["code"] != "dependency_needs_attention" || !strings.Contains(message, journeyNPMSource) ||
+						!strings.Contains(message, cli.ProjectCommand(project.root, "acr", "install")) {
+						t.Fatalf("missing lock repair = %v", notice)
+					}
+				} else if len(notices) != 0 {
+					t.Fatalf("locked exact pin notices = %v", notices)
 				}
 			}
 			stdout, stderr, status := runACR(t, binary, args, env)
@@ -416,7 +431,7 @@ func TestCLINPMMixedSourceJourney(t *testing.T) {
 		t.Fatalf("npm version lock = %+v", row)
 	}
 	list := project.run(0, "list").stdout
-	if !strings.Contains(list, journeyNPMSource+"@latest -> 1.10.0") || !strings.Contains(list, gitPkg.source+"@latest -> "+gitPkg.commit) {
+	if !strings.Contains(list, journeyNPMSource+" 1.10.0 (tracks latest)") || !strings.Contains(list, gitPkg.source+" "+gitPkg.tag+" (tracks latest)") {
 		t.Fatalf("mixed list = %s", list)
 	}
 
@@ -481,10 +496,15 @@ func TestCLINPMMixedSourceJourney(t *testing.T) {
 		t.Fatalf("equal barrier produced a resume suggestion: %s", output)
 	}
 	npm.seed("3.0.0", journeyPlainArchive(t, "package", journeyNPMFiles(journeyNPMName, "3.0.0", "3.0.0\n")))
+	outdatedJSON := journeyResult(t, project.run(0, "outdated", "--json").stdout)
+	rows := outdatedJSON["outdated"].([]any)
+	if len(rows) != 1 || rows[0].(map[string]any)["resumeCommand"] != cli.ProjectCommand(project.root, "acr", "resume", journeyNPMSource) {
+		t.Fatalf("npm resume command in selected project: %v", rows)
+	}
 	if output := project.run(0, "update", journeyNPMSource, "--lock-only").output(); !strings.Contains(output, "acr resume "+journeyNPMSource) {
 		t.Fatalf("newer candidate did not produce a resume suggestion: %s", output)
 	}
-	npm.assertCalls(t, journeyNPMPackage, journeyNPMPackage)
+	npm.assertCalls(t, journeyNPMPackage, journeyNPMPackage, journeyNPMPackage)
 	if held := npmJourneyLock(t, project, journeyNPMSource); !reflect.DeepEqual(row, held) {
 		t.Fatalf("update moved held lock to %+v", held)
 	}

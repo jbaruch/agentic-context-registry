@@ -30,12 +30,10 @@ type UninstallResult struct {
 	VendorTreeRemoval *realize.VendorTreeRemovalPlan `json:"vendorTreeRemoval,omitempty"`
 	Notices           []adapter.Notice               `json:"notices,omitempty"`
 
-	// unselected names the ledger's agents when agents.yaml selects none, so
-	// a --lock-only follow-up can name what plain realize would not select.
-	unselected []string
+	followUp string
 }
 
-var errUninstallRolledBack = errors.New("rolled back the interrupted transaction. Uninstall was not applied. Rerun your original 'acr uninstall' command with the same arguments")
+var errUninstallRolledBack = errors.New("rolled back the interrupted transaction. Uninstall was not applied. Rerun the original uninstall command with the same arguments")
 
 // RemainingPackagesError reports that re-rendering the packages surviving an
 // uninstall needs sources this run could not reach. Only the last dependency
@@ -43,6 +41,7 @@ var errUninstallRolledBack = errors.New("rolled back the interrupted transaction
 type RemainingPackagesError struct {
 	Source    string
 	Remaining int
+	retry     string
 	Err       error
 }
 
@@ -50,8 +49,8 @@ type RemainingPackagesError struct {
 func (err *RemainingPackagesError) Error() string       { return err.message(false) }
 func (err *RemainingPackagesError) TextMessage() string { return err.message(true) }
 func (err *RemainingPackagesError) message(human bool) string {
-	return diagnostic.Messagef(human, "cannot re-render the %d package(s) that remain after uninstalling %s: %v\nre-run 'acr uninstall %s' with access to those sources",
-		err.Remaining, err.Source, err.Err, err.Source)
+	return diagnostic.Messagef(human, "cannot re-render the %d package(s) that remain after uninstalling %s: %v\nre-run `%s` with access to those sources",
+		err.Remaining, err.Source, err.Err, err.retry)
 }
 
 // Unwrap exposes the materialization failure.
@@ -152,6 +151,9 @@ func (service *Service) uninstall(ctx context.Context, projectDirectory, source 
 	}
 	if err == nil && !dryRun {
 		result.Notices = append(result.Notices, directoryNotices(removal.cleanup.Prune(project))...)
+		if lockOnly {
+			result.followUp = dependency.LockFollowUp(cli.RecoveryProject(ctx, projectDirectory), pruned)
+		}
 	}
 	return result, err
 }
@@ -186,7 +188,7 @@ func recoverBeforeUninstall(ctx context.Context, project *realize.ProjectClaim, 
 		if err != nil {
 			return false, err
 		}
-		agents, shared, err := coveredAgents(state)
+		agents, shared, err := state.CoveredAgents()
 		if err != nil || len(agents) == 0 && !shared {
 			return false, err
 		}
@@ -209,19 +211,17 @@ func (service *Service) uninstallState(ctx context.Context, root *os.Root, proje
 		}
 		vendorRemoval = &plan
 	}
-	agents, shared, err := coveredAgents(state)
-	if err != nil {
-		return UninstallResult{}, err
-	}
-	var unselected []string
-	if lockOnly {
-		if len(state.Project.Agents) == 0 {
-			unselected = agents
+	agents := []string{}
+	var shared bool
+	if !lockOnly {
+		var err error
+		agents, shared, err = pruned.CoveredAgents()
+		if err != nil {
+			return UninstallResult{}, err
 		}
-		agents = []string{}
 	}
-	result := UninstallResult{Source: source, Changed: !reflect.DeepEqual(state, pruned), Removed: removed, Agents: agents, VendorTreeRemoval: vendorRemoval, unselected: unselected}
-	if lockOnly || len(agents) == 0 && !shared {
+	result := UninstallResult{Source: source, Changed: !reflect.DeepEqual(state, pruned), Removed: removed, Agents: agents, VendorTreeRemoval: vendorRemoval}
+	if len(agents) == 0 && !shared {
 		// No adapter work is needed. Publish the prune and any vendor cleanup
 		// intent without rendering, writing a receipt, or inspecting Git.
 		if dryRun {
@@ -257,7 +257,7 @@ func (service *Service) uninstallState(ctx context.Context, root *os.Root, proje
 	if err != nil {
 		var materialization *MaterializationError
 		if errors.As(err, &materialization) {
-			return UninstallResult{}, &RemainingPackagesError{Source: source, Remaining: len(pruned.Lock.Dependencies), Err: materialization.Err}
+			return UninstallResult{}, &RemainingPackagesError{retry: cli.RecoveryCommand(ctx, cli.CommandUninstall, nil), Source: source, Remaining: len(pruned.Lock.Dependencies), Err: materialization.Err}
 		}
 		return UninstallResult{}, err
 	}
@@ -362,16 +362,4 @@ func settledState(state dependency.State) dependency.State {
 		state.Project.Freshness = string(policy)
 	}
 	return state
-}
-
-// coveredAgents includes configured agents and owners of existing outputs.
-func coveredAgents(state dependency.State) ([]string, bool, error) {
-	ledger, err := realize.DecodeLedger(state.Lock.Realization)
-	if err != nil {
-		return nil, false, err
-	}
-	agents, shared := retainedOutputs(ledger)
-	agents = append(agents, state.Project.Agents...)
-	slices.Sort(agents)
-	return slices.Compact(agents), shared, nil
 }
