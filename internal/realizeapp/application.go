@@ -314,8 +314,8 @@ func afterResolveError(ctx context.Context, err error, invocation cli.Invocation
 // the check stays operational, as a source read from stored state does.
 func (application *Application) uninstall(ctx context.Context, invocation cli.Invocation) (cli.Result, error) {
 	if invocation.Source == "" {
-		return cli.Result{}, &cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Actionable: true,
-			Message: "usage: " + cli.UsageLine(cli.CommandUninstall) + installedSources(invocation.ProjectDirectory, "\n")}
+		refusal := &cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Message: "usage: " + cli.UsageLine(cli.CommandUninstall)}
+		return cli.Result{}, withInstalledSources(refusal, invocation.ProjectDirectory, "\n")
 	}
 	if _, err := dependency.SourceScheme(invocation.Source); err != nil {
 		var invalid *dependency.SourceSchemeError
@@ -334,9 +334,7 @@ func (application *Application) uninstall(ctx context.Context, invocation cli.In
 		failure := uninstallError(ctx, err)
 		var undeclared *cli.Error
 		if errors.As(failure, &undeclared) && undeclared.Code == cli.CodeDependencyNotDeclared {
-			undeclared.Actionable = true
-			undeclared.Message += installedSources(invocation.ProjectDirectory, ". ")
-			undeclared.TextMessage += installedSources(invocation.ProjectDirectory, "\n")
+			return cli.Result{}, withInstalledSources(undeclared, invocation.ProjectDirectory, ". ")
 		}
 		return cli.Result{}, failure
 	}
@@ -348,21 +346,40 @@ func (application *Application) uninstall(ctx context.Context, invocation cli.In
 	}, nil
 }
 
+func withInstalledSources(refusal *cli.Error, project, separator string) *cli.Error {
+	summary, err := installedSources(project)
+	text := summary
+	if err != nil {
+		summary = diagnostic.Escape(err.Error())
+		text = diagnostic.AdviceText(err)
+		if text == "" {
+			text = summary
+		}
+	}
+	if refusal.TextMessage == "" {
+		refusal.TextMessage = refusal.Message
+	}
+	refusal.TextMessage += "\n" + text
+	refusal.Message += separator + summary
+	refusal.Actionable = true
+	return refusal
+}
+
 // installedSources lists what uninstall can remove, so a wrong or missing
 // SOURCE leads to the right one.
-func installedSources(project, separator string) string {
+func installedSources(project string) (string, error) {
 	state, err := dependency.LoadState(project)
 	if err != nil {
-		return ""
+		return "", err
 	}
 	if len(state.Project.Dependencies) == 0 {
-		return separator + "No dependencies are installed."
+		return "No dependencies are installed.", nil
 	}
 	sources := make([]string, 0, len(state.Project.Dependencies))
 	for _, declaration := range state.Project.Dependencies {
 		sources = append(sources, diagnostic.Escape(declaration.Source))
 	}
-	return separator + "Installed: " + strings.Join(sources, ", ") + "."
+	return "Installed: " + strings.Join(sources, ", ") + ".", nil
 }
 
 func uninstallError(ctx context.Context, err error) error {
