@@ -341,8 +341,9 @@ func checkSelectionLayout(ctx context.Context, root *os.Root, project dependency
 // CheckInitCapabilities checks the locked manifests against the proposed setup selection.
 func CheckInitCapabilities(ctx context.Context, root *os.Root, state *dependency.State, resolver *dependency.Resolver, prose []byte, hosts []string) error {
 	// These adapters accept every artifact and hook event and impose no
-	// cross-agent discovery limits of their own. Setup can stay offline.
-	if !slices.ContainsFunc(state.Project.Agents, func(id string) bool {
+	// cross-agent discovery limits of their own. Setup can stay offline
+	// unless it enables the shared skill tree, whose destinations need checking.
+	if !state.Project.SharedSkills && !slices.ContainsFunc(state.Project.Agents, func(id string) bool {
 		return id != "codex" && id != "claude-code" && id != "cursor"
 	}) {
 		return nil
