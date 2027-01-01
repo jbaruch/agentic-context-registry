@@ -27,6 +27,7 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/freshness"
 	"github.com/jbaruch/agentic-context-registry/internal/preserve"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
+	"github.com/jbaruch/agentic-context-registry/internal/setup"
 )
 
 type packageLoader interface {
@@ -120,6 +121,7 @@ type Result struct {
 	Notices         []adapter.Notice     `json:"notices,omitempty"`
 	RolledBack      bool                 `json:"rolledBack,omitempty"`
 
+	setupFiles         []string
 	dependencyRecovery string
 }
 
@@ -669,7 +671,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 	}
 	for _, declaration := range state.Project.Dependencies {
 		if declaration.Requested == dependency.RequestedLocal {
-			message, text := dependency.LocalNotice(projectDirectory, declaration)
+			message, text := dependency.LocalInstallNotice(ctx, projectDirectory, declaration)
 			notices = append(notices, adapter.Notice{Code: "local_dependency", Message: message, TextMessage: text})
 		}
 	}
@@ -677,22 +679,44 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		var unsupported *adapter.UnsupportedError
 		if errors.As(err, &unsupported) {
 			proposed := state.Project
-			proposed.Agents = slices.Sorted(slices.Values(slices.Concat(proposed.Agents, agentIDs)))
-			proposed.Agents = slices.Compact(proposed.Agents)
-			choice, options, optionErr := selectionOptions(ctx, root, proposed, lockedPackages, unsupported, state.Project.SharedSkills, cli.CommandRealize)
+			// A subset can omit a rule host or leave shared skills stale.
+			// Full realization enables sharing itself.
+			needsSharing := slices.ContainsFunc(unsupported.Combinations, func(c adapter.UnsupportedCombination) bool {
+				return c.AdapterID == "antigravity" && c.Kind == adapter.ArtifactSkill
+			})
+			proposed.Agents = setup.Union(proposed.Agents, agentIDs)
+			proposed.SharedSkills = proposed.SharedSkills || needsSharing
+			if (!ownsShared || needsSharing) && len(proposed.Agents) == len(state.Project.Agents) {
+				valid, checkErr := validSelection(ctx, root, proposed, lockedPackages, unsupported)
+				if checkErr != nil {
+					return Result{}, checkErr
+				}
+				if valid {
+					retry := cli.RecoveryCommand(ctx, cli.CommandRealize, []string{})
+					if proposed.SharedSkills && !state.Project.SharedSkills {
+						retry = cli.SetupRecoveryCommand(ctx, proposed.Agents, true)
+					}
+					unsupported.Choices = []string{"  - For all selected agents, run " + retry}
+					return Result{}, err
+				}
+			}
+			if slices.Equal(proposed.Agents, []string{"antigravity"}) {
+				// Removing the sole agent cannot yield a usable selection.
+				proposed.Agents = append(proposed.Agents, "codex")
+				valid, checkErr := validSelection(ctx, root, proposed, lockedPackages, unsupported)
+				if checkErr != nil {
+					return Result{}, checkErr
+				}
+				if valid {
+					unsupported.Choices = []string{"  - Add a companion: " + cli.SetupRecoveryCommand(ctx, proposed.Agents, needsSharing)}
+				}
+				return Result{}, err
+			}
+			options, optionErr := selectionOptions(ctx, root, proposed, lockedPackages, unsupported, state.Project.SharedSkills)
 			if optionErr != nil {
 				return Result{}, optionErr
 			}
-			configureAll := cli.RecoveryCommand(ctx, cli.CommandRealize, []string{})
-			unsupported.Choices = selectionCommands(ctx, choice, options)
-			if len(selected) > 0 && slices.ContainsFunc(options, func(o SelectionOption) bool { return slices.Equal(o.Agents, state.Project.Agents) }) {
-				unsupported.Choices = []string{"  - For all selected agents, run " + configureAll}
-			}
-			for i, c := range unsupported.Combinations {
-				if c.AdapterID == "antigravity" && c.Kind == adapter.ArtifactSkill {
-					unsupported.Combinations[i].Remedy = "To configure shared skills for all selected agents, run " + configureAll
-				}
-			}
+			unsupported.Choices = SelectionCommands(ctx, options, !state.Project.SharedSkills)
 		}
 		return Result{}, err
 	}
@@ -931,10 +955,13 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 	}
 	// Auxiliary evidence is journaled with product state, but does not represent
 	// realization drift, a native change, or a reason to restart an agent.
+	var setupFiles []string
 	operations := plan.Operations[:0]
 	for _, operation := range plan.Operations {
 		if operation.Path != appliedPath && operation.Path != appliedIgnorePath {
 			operations = append(operations, operation)
+		} else if mode == realize.ModeApply && runErr == nil && operation.Kind != realize.OperationPreserve {
+			setupFiles = append(setupFiles, operation.Path)
 		}
 	}
 	plan.Operations = operations
@@ -952,7 +979,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 	if sharingNotice.Code != "" && runErr == nil {
 		notices = append(notices, adapter.Notice{Code: sharingNotice.Code, Message: sharingNotice.Message})
 	}
-	return Result{Agents: agentIDs, Plan: plan, Notices: notices, PackageContents: &contents}, runErr
+	return Result{Agents: agentIDs, Plan: plan, Notices: notices, PackageContents: &contents, setupFiles: setupFiles}, runErr
 }
 
 func configureNativeHooks(ctx context.Context, root *os.Root, adapters []adapter.Adapter, agentIDs []string, packages []adapter.Package) (grokHookLayout, copilotHookLayout bool, err error) {

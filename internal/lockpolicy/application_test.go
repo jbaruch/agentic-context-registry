@@ -95,7 +95,12 @@ func execute(t *testing.T, root string, command cli.Command, policy string) cli.
 	if err != nil {
 		t.Fatalf("%s: %v", command, err)
 	}
-	if result.Message != "done" && result.Message != "done\nWrote "+IgnorePath+"." {
+	written := "Wrote " + IgnorePath + "."
+	withPolicy := "done\n" + written
+	if command == cli.CommandInit {
+		withPolicy = written + "\ndone"
+	}
+	if result.Message != "done" && result.Message != withPolicy {
 		t.Fatalf("%s result = %+v, want the command's own result", command, result)
 	}
 	return result
@@ -492,6 +497,25 @@ func TestBlockWriteWaitsForARecoveryThatOwnsTheIgnoreFile(t *testing.T) {
 			t.Fatalf("%s = %q, want %q", IgnorePath, got, commitBlock)
 		}
 	})
+}
+
+func TestChangedMalformedProjectKeepsBothDiagnostics(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	writeFile(t, dir, dependency.ProjectFilename, "agents: [\n")
+	inner := cli.ApplicationFunc(func(context.Context, cli.Invocation) (cli.Result, error) {
+		_, err := dependency.LoadState(dir)
+		if err == nil {
+			t.Fatal("expected invalid project")
+		}
+		// A concurrent edit can produce the same YAML error at the same line.
+		writeFile(t, dir, dependency.ProjectFilename, "dependencies: [\n")
+		return cli.Result{}, &cli.Error{Code: "setup_failed", ExitCode: cli.ExitOperational, Message: err.Error(), Cause: err}
+	})
+	_, err := NewApplication(inner).Execute(t.Context(), cli.Invocation{Command: cli.CommandInit, ProjectDirectory: dir})
+	if err == nil || !strings.Contains(err.Error(), "could not apply the lockfile ignore rule") {
+		t.Fatalf("lost the error for the new contents: %v", err)
+	}
 }
 
 func TestFailedCommandReportsPostCommandStateReadFailure(t *testing.T) {

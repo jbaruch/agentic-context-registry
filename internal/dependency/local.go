@@ -236,10 +236,27 @@ func (result ChangeResult) PreviewContext(ctx context.Context) context.Context {
 	return context.WithValue(ctx, localPreviewKey{}, result.localPreview)
 }
 
+func previewLocal(ctx context.Context, source, path string) *localPreview {
+	preview, _ := ctx.Value(localPreviewKey{}).(*localPreview)
+	if preview != nil && preview.source == source && preview.path == path {
+		return preview
+	}
+	return nil
+}
+
+// LocalInstallNotice uses the same verified source and path as preview materialization.
+func LocalInstallNotice(ctx context.Context, project string, declaration Declaration) (message, text string) {
+	if preview := previewLocal(ctx, declaration.Source, declaration.Path); preview != nil {
+		message = fmt.Sprintf("Would authorize local directory %s on this machine. Nothing was written.", preview.path)
+		return message, diagnostic.Escape(message)
+	}
+	return LocalNotice(project, declaration)
+}
+
 func materializeLocal(ctx context.Context, project string, locked LockedDependency) (MaterializedPackage, func() error, error) {
 	declaration := Declaration{Source: locked.Source, Requested: RequestedLocal, Path: locked.Path}
 	var root string
-	if preview, ok := ctx.Value(localPreviewKey{}).(*localPreview); ok && preview.source == locked.Source && preview.path == locked.Path {
+	if preview := previewLocal(ctx, locked.Source, locked.Path); preview != nil {
 		canonical, err := localRoot(project, preview.path)
 		if err != nil {
 			return MaterializedPackage{}, nil, localError(project, cli.CodeLocalSourceUnavailable, declaration, err)
@@ -373,7 +390,7 @@ func (service *Service) installLocal(ctx context.Context, project, localPath str
 		// Only this explicit argument is authorized by this invocation. Other rows
 		// are retained, never adopted or refreshed as a side effect.
 		sortState(&state.Project, &state.Lock)
-		if err := service.checkInstall(ctx, opened, &state, beforeFiles[0].BeforeContent); err != nil {
+		if err := service.checkInstall(ctx, opened, &state, beforeFiles[0].BeforeContent, invocation); err != nil {
 			return err
 		}
 		result = ChangeResult{Changed: !reflect.DeepEqual(before, state), Dependencies: state.Lock.Dependencies, proposed: &state}

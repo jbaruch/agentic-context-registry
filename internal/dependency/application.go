@@ -35,7 +35,7 @@ func NewApplicationWithPreflight(github GitHub, check InstallPreflight) *Applica
 	return app
 }
 
-// ValidateInstallSource checks explicit install notation before first-install
+// ValidateInstallSource checks explicit install notation before agent selection and
 // setup, using the same validation and CLI diagnostics as the dependency commands.
 func ValidateInstallSource(ctx context.Context, invocation cli.Invocation) error {
 	var err error
@@ -54,7 +54,8 @@ func ValidateInstallSource(ctx context.Context, invocation cli.Invocation) error
 func (application *Application) Execute(ctx context.Context, invocation cli.Invocation) (output cli.Result, executeErr error) {
 	invocation.ProjectDirectory = cli.RecoveryProject(ctx, invocation.ProjectDirectory)
 	preflight := installPreflight{check: application.preflight, preview: invocation.DryRun}
-	if preflight.check != nil && !invocation.LockOnly && (invocation.Command == cli.CommandInstall || invocation.Command == cli.CommandUpdate) {
+	addingAgentsWithPackage := invocation.AddingInstallAgents && !invocation.Reconcile
+	if preflight.check != nil && (!invocation.LockOnly || addingAgentsWithPackage) && (invocation.Command == cli.CommandInstall || invocation.Command == cli.CommandUpdate) {
 		preflight.command = invocation.Command
 		defer func() {
 			executeErr = WithPackageCleanup(executeErr, preflight.release())
@@ -84,14 +85,11 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 		if err != nil {
 			return cli.Result{}, changeFailure(ctx, invocation, err)
 		}
+		ctx = result.PreviewContext(ctx)
 		notices := preflight.notices(result, invocation.DryRun)
 		for _, locked := range result.Dependencies {
 			if locked.Kind == ResolutionLocal && (invocation.LocalPath == "" || invocation.LocalPath == locked.Path) {
-				message, text := LocalNotice(invocation.ProjectDirectory, Declaration{Source: locked.Source, Requested: RequestedLocal, Path: locked.Path})
-				if invocation.DryRun && invocation.LocalPath != "" {
-					prefix := "Would authorize local directory %s on this machine. "
-					message, text = fmt.Sprintf(prefix, invocation.LocalPath)+message, fmt.Sprintf(prefix, diagnostic.Escape(invocation.LocalPath))+text
-				}
+				message, text := LocalInstallNotice(ctx, invocation.ProjectDirectory, Declaration{Source: locked.Source, Requested: RequestedLocal, Path: locked.Path})
 				notices = append(notices, cli.Notice{Code: cli.CodeLocalDependency, Message: message, TextMessage: text})
 			}
 		}
@@ -409,6 +407,13 @@ func changeOutput(invocation cli.Invocation, result ChangeResult, notices []cli.
 		message = fmt.Sprintf("Dependency state updated in %s and %s", ProjectFilename, LockFilename)
 		if invocation.DryRun {
 			message = fmt.Sprintf("%s would update dependency state.\nRerun without --dry-run to write %s and %s", invocation.Command, ProjectFilename, LockFilename)
+		}
+	}
+	if invocation.Reconcile && len(result.Dependencies) == 0 {
+		if result.Changed {
+			message = "No dependencies declared.\n" + message
+		} else {
+			message = "No dependencies declared"
 		}
 	}
 	message += "."

@@ -5,11 +5,11 @@ stdout
 stderr
 acr init: antigravity cannot load 18 rules from jbaruch/coding-policy.
 4 skills pending for Antigravity.
-  - Run acr init --agent antigravity --agent codex --non-interactive --project '<project>'
+  - Antigravity needs a companion agent that writes rules to root AGENTS.md (Codex or Claude Code).
 Nothing was written.
 
-follow printed command
-$ acr init --agent antigravity --agent codex --non-interactive
+choose a host explicitly
+$ acr init --agent antigravity --agent codex --shared-skills --non-interactive
 exit 0
 stdout
 Selected agents in agents.yaml with freshness none:
@@ -34,5 +34,5 @@ stdout
 stderr
 acr init: antigravity cannot load 18 rules from jbaruch/coding-policy.
 4 skills pending for Antigravity.
-  - Run acr init --agent antigravity --agent codex --non-interactive --project '<project>'
+  - Antigravity needs a companion agent that writes rules to root AGENTS.md (Codex or Claude Code).
 Nothing was written.

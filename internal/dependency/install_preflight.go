@@ -69,16 +69,30 @@ func releaseVerified(ctx context.Context, source, digest string, pkg Materialize
 	return cleanup()
 }
 
-func (service *Service) checkInstall(ctx context.Context, root *os.Root, state *State, original []byte) error {
+func (service *Service) checkInstall(ctx context.Context, root *os.Root, state *State, original []byte, invocation *cli.Invocation) error {
 	p, ok := ctx.Value(installPreflightKey{}).(*installPreflight)
-	if !ok {
-		return nil
-	}
-	if len(state.Project.Agents) == 0 {
-		return WithPackageCleanup(nil, p.release())
-	}
 	before := state.Project.SharedSkills
-	err := service.resolver.CheckCapabilityPackages(ctx, root, state, p.command, p.check)
+	if invocation != nil && invocation.SharedSkills {
+		state.Project.SharedSkills = true
+		state.Project.SchemaVersion = max(state.Project.SchemaVersion, SharedSkillsSchemaVersion)
+	}
+	var err error
+	if ok && len(state.Project.Agents) > 0 {
+		if invocation != nil && invocation.ChooseInstallSetup != nil {
+			ctx = cli.WithSetupPolicy(ctx, cli.CommandInstall, state.Project.Freshness)
+		}
+		err = service.resolver.CheckCapabilityPackages(ctx, root, state, p.command, p.check)
+	}
+	if err == nil && invocation != nil && invocation.CheckInstallSetup != nil {
+		project := state.Project
+		err = invocation.CheckInstallSetup(original, cli.InstallSetup{
+			Agents: project.Agents, Freshness: project.Freshness,
+			Track: project.TrackRealized,
+		})
+	}
+	if !ok {
+		return err
+	}
 	if err == nil && !before && state.Project.SharedSkills {
 		p.sharingNotice, err = SharedSkillsNotice(original, p.preview)
 	}
@@ -131,10 +145,10 @@ func SharedSkillsNotice(original []byte, preview bool) (cli.Notice, error) {
 }
 
 func ApplyOfferedAgents(project *Project, before realize.StateFile, invocation *cli.Invocation) error {
-	if invocation == nil || len(invocation.OfferedAgents) == 0 {
+	if invocation == nil || invocation.OfferedAgents == nil {
 		return nil
 	}
-	if !before.BeforeExists || !bytes.Equal(before.BeforeContent, invocation.OfferedAgainst) {
+	if before.BeforeExists != (invocation.OfferedAgainst != nil) || !bytes.Equal(before.BeforeContent, invocation.OfferedAgainst) {
 		return fmt.Errorf("agents.yaml changed after the agent selection was offered. Retry against the current selection")
 	}
 	project.Agents = invocation.OfferedAgents

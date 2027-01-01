@@ -2,6 +2,7 @@
 package dependency
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
@@ -328,6 +329,20 @@ type fileSnapshot struct {
 	mode     os.FileMode
 }
 
+// ProjectDecodeError identifies the live agents.yaml rejected by setup or recovery.
+type ProjectDecodeError struct {
+	contents []byte
+	err      error
+}
+
+func (err *ProjectDecodeError) Error() string { return err.err.Error() }
+func (err *ProjectDecodeError) Unwrap() error { return err.err }
+
+func (err *ProjectDecodeError) Is(target error) bool {
+	other, ok := target.(*ProjectDecodeError)
+	return ok && bytes.Equal(err.contents, other.contents)
+}
+
 // CoveredAgents includes configured agents and owners of existing outputs.
 func (state State) CoveredAgents() ([]string, bool, error) {
 	ledger, err := realize.DecodeLedger(state.Lock.Realization)
@@ -453,8 +468,12 @@ func loadRootStateFiles(projectRoot *os.Root, includeLock bool) (State, []realiz
 		before, err := snapshotFile(projectRoot, item.path)
 		if err == nil && before.exists {
 			err = yaml.Unmarshal(before.contents, item.target)
-			if err != nil && item.path == LockFilename {
-				err = &LockDecodeError{Contents: before.contents, Err: err}
+			if err != nil {
+				if item.path == ProjectFilename {
+					err = &ProjectDecodeError{contents: before.contents, err: err}
+				} else {
+					err = &LockDecodeError{Contents: before.contents, Err: err}
+				}
 			}
 		}
 		if err != nil {

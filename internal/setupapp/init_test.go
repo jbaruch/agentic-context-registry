@@ -18,7 +18,9 @@ import (
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
+	"github.com/jbaruch/agentic-context-registry/internal/lockpolicy"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
+	"github.com/jbaruch/agentic-context-registry/internal/realizeapp"
 	"github.com/jbaruch/agentic-context-registry/internal/setup"
 )
 
@@ -126,6 +128,50 @@ func loadedProject(t *testing.T, root string) dependency.Project {
 	return state.Project
 }
 
+func TestMalformedProjectReportsOneRepair(t *testing.T) {
+	t.Parallel()
+	for _, args := range [][]string{{"init"}, {"install"}, {"uninstall", "github:example/plugin"}, {"realize"}} {
+		t.Run(args[0], func(t *testing.T) {
+			root := configuredProject(t, "agents: [\n")
+			before := hashTree(t, root)
+			app := lockpolicy.NewApplication(installedApplication(realizeapp.NewApplication(nil), &recordingPrompter{interactive: true}, nil))
+			_, stderr, exit := runSetupCLI(t, app, append(args, "--project", root)...)
+			if exit != cli.ExitOperational || strings.Count(stderr, "agents.yaml") != 1 ||
+				strings.Count(stderr, "yaml: line") != 1 || !strings.Contains(stderr, "acr "+args[0]+" --project") ||
+				strings.Contains(stderr, "lockfile ignore rule") || strings.Contains(stderr, "Report persistent") {
+				t.Fatalf("exit %d, want one YAML diagnostic and retry: %s", exit, stderr)
+			}
+			if after := hashTree(t, root); !reflect.DeepEqual(before, after) {
+				t.Fatalf("project changed: %v -> %v", before, after)
+			}
+		})
+	}
+}
+
+func TestFirstInitReportsWrittenFiles(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	app := lockpolicy.NewApplication(NewApplication(nil, &recordingPrompter{}, setup.Host{}))
+	args := []string{"init", "--project", root, "--agent", "codex", "--freshness", "none"}
+	stdout, stderr, exit := runSetupCLI(t, app, append(args, "--dry-run")...)
+	if exit != cli.ExitSuccess || strings.Contains(stdout, "Wrote") || len(hashTree(t, root)) != 0 {
+		t.Fatalf("preview changed the project or claimed a write: %s%s", stdout, stderr)
+	}
+	stdout, stderr, exit = runSetupCLI(t, app, args...)
+	if exit != cli.ExitSuccess {
+		t.Fatal(stderr)
+	}
+	for _, name := range []string{dependency.ProjectFilename, dependency.LockFilename, lockpolicy.IgnorePath} {
+		if _, err := os.Stat(filepath.Join(root, name)); err != nil || !strings.Contains(stdout, name) {
+			t.Errorf("expected %s on disk and in %q, stat error = %v", name, stdout, err)
+		}
+	}
+	stdout, stderr, exit = runSetupCLI(t, app, args...)
+	if exit != cli.ExitSuccess || strings.Contains(stdout, dependency.LockFilename) {
+		t.Fatalf("unchanged init reported a write or failed: %s%s", stdout, stderr)
+	}
+}
+
 func TestInitPreselectsDetectedAgentsOnAFreshProject(t *testing.T) {
 	t.Parallel()
 
@@ -136,7 +182,7 @@ func TestInitPreselectsDetectedAgentsOnAFreshProject(t *testing.T) {
 	root := t.TempDir()
 
 	// Project evidence (codex) and installed evidence (claude) are both offered.
-	stdout, stderr, exitCode := runSetupCLI(t, installedApplication(nil, prompter, []string{"codex"}, "claude"), "init", "--project", root)
+	stdout, stderr, exitCode := runSetupCLI(t, installedApplication(succeeding(), prompter, []string{"codex"}, "claude"), "init", "--project", root)
 
 	if exitCode != cli.ExitSuccess || stderr != "" || !strings.Contains(stdout, "Selected") {
 		t.Fatalf("init exit = %d, stdout = %q, stderr = %q", exitCode, stdout, stderr)
@@ -157,7 +203,7 @@ func TestInitPreselectsDetectedAgentsOnAFreshProject(t *testing.T) {
 	prompter = &recordingPrompter{interactive: true, answers: map[string]Answer{"agents": {Values: []string{"codex"}}}}
 	root = storedProject(t)
 
-	_, stderr, exitCode = runSetupCLI(t, setupApplicationFor(nil, prompter, &detectorCounter{detected: []string{"claude-code"}}), "init", "--project", root)
+	_, stderr, exitCode = runSetupCLI(t, setupApplicationFor(succeeding(), prompter, &detectorCounter{detected: []string{"claude-code"}}), "init", "--project", root)
 
 	if exitCode != cli.ExitSuccess || stderr != "" {
 		t.Fatalf("configured init exit = %d, stderr = %q", exitCode, stderr)
@@ -255,7 +301,7 @@ func TestInitFreshnessPromptDefaultsToInstall(t *testing.T) {
 
 			root := t.TempDir()
 			var questions bytes.Buffer
-			application := NewApplication(nil, NewTerminalPrompter(strings.NewReader(test.input), &questions, true), setup.Host{})
+			application := NewApplication(succeeding(), NewTerminalPrompter(strings.NewReader(test.input), &questions, true), setup.Host{})
 			application.detect = func(context.Context, string) ([]string, error) { return []string{"codex"}, nil }
 			args := append([]string{"init", "--project", root}, test.args...)
 
@@ -263,6 +309,9 @@ func TestInitFreshnessPromptDefaultsToInstall(t *testing.T) {
 
 			if exitCode != cli.ExitSuccess {
 				t.Fatalf("%s init exit = %d, stderr = %q", name, exitCode, stderr)
+			}
+			if len(test.args) == 0 && !strings.Contains(questions.String(), "download updates and refresh agent files") {
+				t.Errorf("default policy needs a plain explanation: %s", questions.String())
 			}
 			if got := loadedProject(t, root).Freshness; got != "install" {
 				t.Fatalf("%s freshness = %q, want install", name, got)
@@ -361,7 +410,7 @@ func TestInitPreservesUnknownProjectFields(t *testing.T) {
 		"freshness": {Values: []string{"install"}},
 	}}
 
-	_, stderr, exitCode := runSetupCLI(t, setupApplicationFor(nil, prompter, &detectorCounter{}), "init", "--project", root)
+	_, stderr, exitCode := runSetupCLI(t, setupApplicationFor(succeeding(), prompter, &detectorCounter{}), "init", "--project", root)
 
 	if exitCode != cli.ExitSuccess || stderr != "" {
 		t.Fatalf("init exit = %d, stderr = %q", exitCode, stderr)
@@ -577,5 +626,44 @@ func TestJSONBoundaryEmitsOneEnvelopeWithoutQuestions(t *testing.T) {
 				t.Fatalf("%s chose %#v", name, inner.chosen)
 			}
 		})
+	}
+}
+
+func TestPickerConflictPartners(t *testing.T) {
+	t.Parallel()
+	// With one other agent, shared skills can duplicate a skill tree.
+	// Cursor's rule conflict requires a third agent to supply root AGENTS.md.
+	conflicting := map[[2]string]string{
+		{"claude-code", "copilot"}: "Adding Claude Code would duplicate skills in Copilot.",
+		{"copilot", "claude-code"}: "Adding Copilot would duplicate skills in Copilot.",
+		{"claude-code", "grok"}:    "Adding Claude Code would duplicate skills in Grok.",
+		{"grok", "claude-code"}:    "Adding Grok would duplicate skills in Grok.",
+		{"cursor", "grok"}:         "Adding Cursor would duplicate skills in Grok.",
+		{"grok", "cursor"}:         "Adding Grok would duplicate skills in Grok.",
+	}
+	layout := setup.Layout{SharedSkills: true, Contents: &cli.PackageContents{Rules: true, Skills: true}}
+	for _, partner := range setup.SupportedAgents() {
+		p := &recordingPrompter{interactive: true}
+		app := installedApplication(nil, p, nil)
+		_, err := app.chooseAgents(t.Context(), cli.Invocation{}, setup.Selection{Agents: []string{partner}}, layout, true)
+		q, ok := p.question("agents")
+		if err == nil || !ok || len(q.Options) != len(setup.SupportedAgents()) {
+			t.Fatalf("expected cancellation at the agent question, got %v", err)
+		}
+		for _, option := range q.Options {
+			if option.Value == partner {
+				continue
+			}
+			if option.Value == "antigravity" && partner != "codex" && partner != "claude-code" {
+				if !strings.Contains(option.explanation, "root AGENTS.md") {
+					t.Errorf("missing Antigravity host reason beside %s: %q", partner, option.Label)
+				}
+				continue
+			}
+			want := conflicting[[2]string{option.Value, partner}]
+			if option.explanation != want {
+				t.Errorf("beside %s: %q, want %q", partner, option.Label, want)
+			}
+		}
 	}
 }

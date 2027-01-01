@@ -456,7 +456,7 @@ func applyFinalization(ctx context.Context, projectDirectory string, before []re
 			return nil, err
 		}
 		next.Lock.Realization = encoded
-		projectData, lockData, err := dependency.MarshalState(next)
+		_, lockData, err := dependency.MarshalState(next)
 		if err != nil {
 			return nil, err
 		}
@@ -475,14 +475,13 @@ func applyFinalization(ctx context.Context, projectDirectory string, before []re
 				BeforeMode: beforeMode, AfterMode: uint32(edit.Mode.Perm()), LinkTarget: edit.LinkTarget,
 			})
 		}
-		for i, after := range [][]byte{projectData, lockData} {
-			file := before[i]
-			if !file.BeforeExists || file.BeforeMode != 0o644 || !bytes.Equal(file.BeforeContent, after) {
-				transactionEdits = append(transactionEdits, realize.FileTransactionEdit{
-					Path: file.Path, Operation: "splice", Before: file.BeforeContent, After: after,
-					BeforeAbsent: !file.BeforeExists, BeforeMode: file.BeforeMode, AfterMode: 0o644,
-				})
-			}
+		// Finalization requires coexistence to be current and changes only the ledger.
+		lock := before[1]
+		if !lock.BeforeExists || lock.BeforeMode != 0o644 || !bytes.Equal(lock.BeforeContent, lockData) {
+			transactionEdits = append(transactionEdits, realize.FileTransactionEdit{
+				Path: lock.Path, Operation: "splice", Before: lock.BeforeContent, After: lockData,
+				BeforeAbsent: !lock.BeforeExists, BeforeMode: lock.BeforeMode, AfterMode: 0o644,
+			})
 		}
 		return transactionEdits, nil
 	}, func() error {

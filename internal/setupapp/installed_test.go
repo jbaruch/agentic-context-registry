@@ -2,7 +2,7 @@ package setupapp
 
 import (
 	"context"
-	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -10,12 +10,14 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
+	"github.com/jbaruch/agentic-context-registry/internal/lockpolicy"
 	"github.com/jbaruch/agentic-context-registry/internal/preserve"
 	"github.com/jbaruch/agentic-context-registry/internal/realizeapp"
 	"github.com/jbaruch/agentic-context-registry/internal/setup"
@@ -84,7 +86,7 @@ func TestFirstSetupSelectsCompatibleInstalledAgents(t *testing.T) {
 		},
 		"antigravity needs sharedSkills and the command drops cursor": {
 			commands: []string{"agy", "codex", "cursor-agent"}, wantAgents: []string{"codex", "cursor"},
-			wantNotice: []string{"detected_agent_not_selected: antigravity was detected", "package skills only with 'sharedSkills: true'", "run 'acr init --agent antigravity --agent codex' in the project directory, which leaves out cursor (ACR enables shared skills when a plugin needs them)"},
+			wantNotice: []string{"detected_agent_not_selected: antigravity was detected", "package skills only with 'sharedSkills: true'", "run 'acr init --agent antigravity --agent codex --shared-skills' in the project directory, which leaves out cursor (this shares plugin skills through .agents/skills)"},
 		},
 		"cursor beside project antigravity and codex": {
 			project: []string{"antigravity", "codex"}, commands: []string{"cursor-agent"}, wantAgents: []string{"antigravity", "codex"},
@@ -164,7 +166,7 @@ func TestFirstSetupPromptOffersWithheldGrokUnselected(t *testing.T) {
 	}{
 		"operator accepts the default": {project: []string{"claude-code", "cursor"}, command: "grok", withheld: "grok", label: "not pre-selected", wantSelect: []string{"claude-code", "cursor"}, answer: []string{"claude-code", "cursor"}, wantNotice: true},
 		"operator adds grok":           {project: []string{"claude-code", "cursor"}, command: "grok", withheld: "grok", label: "not pre-selected", wantSelect: []string{"claude-code", "cursor"}, answer: []string{"claude-code", "cursor", "grok"}},
-		"operator adds antigravity":    {project: []string{"codex"}, command: "agy", withheld: "antigravity", label: "needs sharedSkills", wantSelect: []string{"codex"}, answer: []string{"antigravity", "codex"}},
+		"operator adds antigravity":    {project: []string{"codex"}, command: "agy", withheld: "antigravity", label: "not pre-selected", wantSelect: []string{"codex"}, answer: []string{"antigravity", "codex"}},
 	}
 	for name, test := range tests {
 		test := test
@@ -175,7 +177,7 @@ func TestFirstSetupPromptOffersWithheldGrokUnselected(t *testing.T) {
 				"freshness": {Values: []string{"outdated"}},
 			}}
 			root := t.TempDir()
-			application := installedApplication(nil, prompter, test.project, test.command)
+			application := installedApplication(succeeding(), prompter, test.project, test.command)
 
 			_, stderr, exitCode := runSetupCLI(t, application, "init", "--project", root)
 
@@ -246,23 +248,21 @@ func TestAgentAllRefusesAKnownConflictBeforeWriting(t *testing.T) {
 		project  []string
 		commands []string
 		want     []string
-		absent   string
 	}{
 		"init, installed conflict with an alternative": {
 			command: []string{"init", "--non-interactive", "--dry-run"}, commands: []string{"claude", "codex", "grok"},
 			want: []string{
 				"--agent all would select claude-code, codex, grok\ngrok loads root AGENTS.md",
-				"once a package ships a rule\nnothing was written\nName the agents instead, for example --agent claude-code --agent codex",
+				"once a package ships a rule\nnothing was written\nName the agents instead.\nRemove grok: acr init --agent claude-code --agent codex",
 			},
 		},
-		"install, installed conflict with an alternative": {
-			command: []string{"install", "github:example/team-plugins", "--non-interactive"}, commands: []string{"claude", "codex", "grok"},
-			want: []string{"once a package ships a rule", "acr install github:example/team-plugins", "--agent claude-code --agent codex"},
-		},
-		"init, project conflict with no alternative": {
+		"init, project agents with a skill conflict": {
 			command: []string{"init"}, project: []string{"claude-code", "cursor", "grok"},
-			want:   []string{"--agent all would select claude-code, cursor, grok", "Grok would load the same package skill"},
-			absent: "for example",
+			want: []string{"--agent all would select claude-code, cursor, grok", "Grok would load the same package skill", "Remove grok: acr init --agent claude-code --agent cursor"},
+		},
+		"init, no single removal fits": {
+			command: []string{"init"}, project: []string{"antigravity", "claude-code", "codex", "cursor", "grok"},
+			want: []string{"--agent all would select antigravity, claude-code, codex, cursor, grok", "Name the agents instead.\nRetry with: acr init --agent antigravity --agent claude-code --agent codex --shared-skills"},
 		},
 	}
 	for name, test := range tests {
@@ -282,9 +282,6 @@ func TestAgentAllRefusesAKnownConflictBeforeWriting(t *testing.T) {
 				if !strings.Contains(stderr, want) {
 					t.Fatalf("stderr = %q, want %q", stderr, want)
 				}
-			}
-			if test.absent != "" && strings.Contains(stderr, test.absent) {
-				t.Fatalf("stderr = %q, want no %q", stderr, test.absent)
 			}
 			if test.command[0] == "init" && len(inner.calls) != 0 {
 				t.Fatalf("a refused --agent all reached the inner application %d time(s)", len(inner.calls))
@@ -540,45 +537,132 @@ func TestFirstSetupNamesAWithheldAntigravityWhenNothingElseIsDetected(t *testing
 	assertNoProjectFile(t, root)
 }
 
-// install reads --agent only on a first install of a SOURCE. Elsewhere all is
-// ignored like any agent name, so neither a failing detection nor a detected
-// conflict can refuse an install whose selection it could not change.
-func TestInstallIgnoresAgentAllWhereItSelectsNothing(t *testing.T) {
+func TestInstallExpandsAgentAllOnBareAndConfiguredInstalls(t *testing.T) {
 	t.Parallel()
-
-	tests := map[string]struct {
-		configured bool
-		args       []string
-	}{
-		"configured project":           {configured: true, args: []string{"install", "github:example/team-plugins"}},
-		"bare install, no agents.yaml": {args: []string{"install"}},
+	inner := succeeding()
+	app := installedApplication(inner, &recordingPrompter{}, []string{"codex"}, "claude")
+	_, stderr, code := runSetupCLI(t, app, "install", "--project", t.TempDir(), "--agent", "all")
+	if code != 0 || len(inner.calls) != 1 || !reflect.DeepEqual(inner.calls[0].OfferedAgents, []string{"claude-code", "codex"}) {
+		t.Fatalf("bare install --agent all: calls %+v, stderr %s", inner.calls, stderr)
 	}
-	for name, test := range tests {
-		test := test
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			root := t.TempDir()
-			if test.configured {
-				root = storedProject(t)
-			}
-			inner := succeeding()
-			application := NewApplication(inner, &recordingPrompter{interactive: true}, machineWith("claude", "grok"))
-			application.detect = (&failingDetector{}).detect
+	_, stderr, code = runSetupCLI(t, app, "install", "--project", storedProject(t), "--agent", "all")
+	if code != cli.ExitUsage || !strings.Contains(stderr, "acr init --project") || len(inner.calls) != 1 {
+		t.Fatal(stderr)
+	}
+}
 
-			_, stderr, exitCode := runSetupCLI(t, application, append(test.args, "--project", root, "--agent", "all")...)
+func TestInstallProtectsPolicyWithoutAgents(t *testing.T) {
+	t.Parallel()
+	for _, args := range [][]string{nil, {"--agent", "cursor"}} {
+		root := configuredProject(t, "schemaVersion: 2\nagents: []\nfreshness: none\n")
+		app := installedApplication(dependency.NewApplication(nil), &recordingPrompter{}, nil)
+		_, stderr, code := runSetupCLI(t, app, append([]string{"install", "--project", root, "--non-interactive", "--freshness", "outdated"}, args...)...)
+		project := loadedProject(t, root)
+		if code != cli.ExitUsage || !strings.Contains(stderr, "none to outdated") || project.Freshness != "none" || len(project.Agents) != 0 {
+			t.Errorf("unapproved change with %v: %d %s %+v", args, code, stderr, project)
+		}
+	}
+}
 
-			if exitCode != cli.ExitSuccess {
-				t.Fatalf("install exit = %d, stderr = %q", exitCode, stderr)
-			}
-			if len(inner.calls) != 1 || len(inner.calls[0].Agents) != 0 {
-				t.Fatalf("inner invocations = %#v, want one install with no agent override", inner.calls)
-			}
-			if test.configured {
-				if got := loadedProject(t, root).Agents; !reflect.DeepEqual(got, []string{"codex"}) {
-					t.Fatalf("stored agents = %#v, want them unchanged", got)
+func TestInstallConfirmsOneAddition(t *testing.T) {
+	t.Parallel()
+	root := storedProject(t)
+	prompt := &recordingPrompter{interactive: true}
+	app := installedApplication(dependency.NewApplication(nil), prompt, nil)
+	args := []string{"install", "--project", root, "--agent", "cursor", "--agent", "codex"}
+	_, stderr, code := runSetupCLI(t, app, args...)
+	q, ok := prompt.question("install-setup")
+	if code != cli.ExitUsage || !ok || len(q.Options) != 2 || q.Options[0].Value != "add" || q.Options[1].Value != "cancel" {
+		t.Fatalf("confirmation: %+v, %d %s", q, code, stderr)
+	}
+}
+
+func TestInstallPreviewRequiresTheSameSetupAsApply(t *testing.T) {
+	t.Parallel()
+	root := storedProject(t)
+	app := installedApplication(realizeapp.NewApplication(nil), &recordingPrompter{}, nil)
+	before := hashTree(t, root)
+	args := []string{"install", "--project", root, "--agent", "cursor", "--freshness", "none", "--non-interactive"}
+	_, refusal, code := runSetupCLI(t, app, args...)
+	out, preview, previewCode := runSetupCLI(t, app, append(args, "--dry-run")...)
+	if code != cli.ExitUsage || previewCode != code || preview != refusal || !strings.Contains(preview, cli.ProjectCommand(root, "acr", "init")+"\n") || !strings.Contains(preview, "acr init --agent NAME ... --non-interactive") || strings.Contains(preview, "--agent cursor") || strings.Contains(out, "Rerun without") {
+		t.Fatalf("apply %d %s, preview %d %s %s", code, refusal, previewCode, out, preview)
+	}
+	if !reflect.DeepEqual(before, hashTree(t, root)) {
+		t.Fatal("refused setup changed the project")
+	}
+}
+
+func TestInstallPolicyRecoveryWithoutAgents(t *testing.T) {
+	root := t.TempDir()
+	if out, err := exec.Command("git", "-C", root, "init", "-q").CombinedOutput(); err != nil {
+		t.Fatalf("git init: %s: %v", out, err)
+	}
+	app := lockpolicy.NewApplication(installedApplication(dependency.NewApplication(nil), &recordingPrompter{}, nil))
+	if _, stderr, code := runSetupCLI(t, app, "install", "--lock-only", "--project", root, "--freshness", "install", "--non-interactive"); code != 0 {
+		t.Fatal(stderr)
+	}
+	if out, err := exec.Command("git", "-C", root, "check-ignore", dependency.LockFilename).CombinedOutput(); err != nil {
+		t.Fatalf("initial lock should be ignored: %s %v", out, err)
+	}
+	if _, stderr, code := runSetupCLI(t, app, "install", "--project", root, "--freshness", "none", "--non-interactive"); code != cli.ExitUsage || !strings.Contains(stderr, "acr init --project '"+root+"'") {
+		t.Fatalf("recovery %d: %s", code, stderr)
+	}
+	_, stderr, code := runSetupCLI(t, app, "init", "--freshness", "none", "--non-interactive", "--project", root)
+	project := loadedProject(t, root)
+	if code != 0 || project.Freshness != "none" || len(project.Agents) != 0 {
+		t.Fatalf("init %d: %s %+v", code, stderr, project)
+	}
+	status, err := exec.Command("git", "-C", root, "status", "--porcelain", "-uall").CombinedOutput()
+	if err != nil || !strings.Contains(string(status), dependency.LockFilename) {
+		t.Fatalf("lock should be visible: %s %v", status, err)
+	}
+}
+
+func TestInstallEnablesExplicitlyDisabledSharing(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("native Windows does not support local package installs")
+	}
+	t.Setenv("ACR_STATE_HOME", t.TempDir())
+	root := configuredProject(t, "schemaVersion: 6\nfreshness: none\nsharedSkills: false\n")
+	if out, err := exec.Command("git", "-C", root, "init", "-q").CombinedOutput(); err != nil {
+		t.Fatalf("git init: %s: %v", out, err)
+	}
+	app := NewApplication(realizeapp.NewApplication(nil), &recordingPrompter{}, machineWith(), unreachableGitHub{})
+	source := filepath.Join(t.TempDir(), "team skill")
+	if err := os.CopyFS(source, os.DirFS("../preserve/testdata/markdown-existing/package")); err != nil {
+		t.Fatal(err)
+	}
+	before := hashTree(t, root)
+	args := []string{"install", "--project", root, "--agent", "antigravity", "--non-interactive", "file:" + source}
+	_, stderr, code := runSetupCLI(t, app, append(args, "--dry-run")...)
+	if code != 0 || !strings.Contains(stderr, "Would change sharedSkills from false to true") || !reflect.DeepEqual(before, hashTree(t, root)) {
+		t.Fatalf("preview %d: %s", code, stderr)
+	}
+	_, stderr, code = runSetupCLI(t, app, args...)
+	if code != 0 || !loadedProject(t, root).SharedSkills || !strings.Contains(stderr, "Changed sharedSkills from false to true") {
+		t.Fatalf("install %d: %s", code, stderr)
+	}
+}
+
+func TestInstallRechecksPolicyAfterConfirmation(t *testing.T) {
+	t.Parallel()
+	for _, agents := range []string{"[codex]", "[]"} {
+		root := configuredProject(t, "schemaVersion: 2\nagents: "+agents+"\nfreshness: outdated\n")
+		newer := "schemaVersion: 2\nagents: [cursor]\nfreshness: install\n"
+		prompt := &racingPrompter{
+			recordingPrompter: recordingPrompter{interactive: true, answers: map[string]Answer{"install-setup": {Values: []string{"change"}}}},
+			before: func() {
+				if err := os.WriteFile(filepath.Join(root, dependency.ProjectFilename), []byte(newer), 0644); err != nil {
+					t.Fatal(err)
 				}
-			}
-		})
+			},
+		}
+		app := installedApplication(dependency.NewApplication(nil), prompt, nil)
+		_, stderr, code := runSetupCLI(t, app, "install", "--project", root, "--freshness", "none", "--lock-only")
+		if code == 0 || !strings.Contains(stderr, "agents.yaml changed") || loadedProject(t, root).Freshness != "install" {
+			t.Fatalf("stale approval for %s: %d %s", agents, code, stderr)
+		}
 	}
 }
 
@@ -624,54 +708,31 @@ func TestInstalledAgentNoticeIsLimitedToSuccessfulCommands(t *testing.T) {
 	}
 }
 
-// Only commands that apply the stored selection can act on a yes.
-func TestCommandsReportUnselectedAgentsOnce(t *testing.T) {
+func TestRoutineCommandsKeepSavedAgents(t *testing.T) {
 	t.Parallel()
-
-	for command, want := range map[string]struct {
-		notices int
-		asks    bool
-	}{
-		"install":              {1, true},
-		"update":               {1, true},
-		"uninstall owner/repo": {1, true},
-		"realize":              {1, true},
-		"resume owner/repo":    {1, false},
-		"install --lock-only":  {1, false},
-		"check":                {1, false},
-		"freshness run":        {},
-		"outdated":             {1, false},
-		"verify":               {1, false},
-		"list":                 {},
+	for _, command := range []string{
+		"install", "update", "uninstall owner/repo", "realize", "resume owner/repo",
+		"install --lock-only", "check", "freshness run", "outdated", "verify", "list",
+		"install --agent codex", "realize --agent codex",
 	} {
 		t.Run(command, func(t *testing.T) {
 			t.Parallel()
-			root := configuredProject(t, "schemaVersion: 2\nagents: [claude-code]\nfreshness: outdated\n")
-			prompter := &recordingPrompter{interactive: true}
-			application := installedApplication(succeeding(), prompter, nil, "claude", "grok")
-			args := append(strings.Fields(command), "--project", root)
-
-			_, stderr, exitCode := runSetupCLI(t, application, args...)
-			if exitCode != cli.ExitSuccess {
-				t.Fatalf("exit = %d, stderr = %q", exitCode, stderr)
+			root := storedProject(t)
+			prompt := &recordingPrompter{interactive: true}
+			app := installedApplication(succeeding(), prompt, nil, "claude", "codex")
+			_, stderr, exit := runSetupCLI(t, app, append(strings.Fields(command), "--project", root)...)
+			want := ""
+			if command == "check" {
+				want = "installed_agent_not_selected: Unselected agents: claude-code. To change agents, run acr init --project '" + root + "'.\n"
 			}
-
-			if got := strings.Count(stderr, "installed_agent_not_selected"); got != want.notices {
-				t.Fatalf("%s stderr = %q, want %d notices", command, stderr, want.notices)
-			}
-			if want.notices > 0 && !strings.Contains(stderr, "acr init --agent claude-code --agent grok") {
-				t.Fatalf("%s stderr = %q, want the exact command", command, stderr)
-			}
-			_, asked := prompter.question("unselected-agents")
-			if asked != want.asks {
-				t.Fatalf("%s asked = %v, want %v", command, asked, want.asks)
+			if exit != 0 || len(prompt.asked) != 0 || stderr != want || !reflect.DeepEqual(loadedProject(t, root).Agents, []string{"codex"}) {
+				t.Fatalf("exit %d, questions %+v, stderr %q", exit, prompt.asked, stderr)
 			}
 		})
 	}
 }
 
-// An interactive terminal with --non-interactive reports the notice and the
-// command, and never asks.
+// Scripted output stays available on a terminal with --non-interactive.
 func TestInteractiveNonInteractiveFlagReportsWithoutAsking(t *testing.T) {
 	t.Parallel()
 
@@ -687,120 +748,10 @@ func TestInteractiveNonInteractiveFlagReportsWithoutAsking(t *testing.T) {
 			if exitCode != cli.ExitSuccess {
 				t.Fatalf("exit = %d, stderr = %q", exitCode, stderr)
 			}
-			if _, asked := prompter.question("unselected-agents"); asked {
-				t.Fatal("asked to add agents under --non-interactive")
-			}
 			if !strings.Contains(stderr, "installed_agent_not_selected") || !strings.Contains(stderr, "acr init --agent claude-code --agent codex") {
 				t.Fatalf("stderr = %q, want the notice and command", stderr)
 			}
 		})
-	}
-}
-
-// install --agent on a configured project ignores the override and realizes
-// the stored selection, so a yes applies and the offer is still made.
-func TestInstallAgentOverrideStillOffersUnselectedAgents(t *testing.T) {
-	t.Parallel()
-
-	root := storedProject(t)
-	prompter := &recordingPrompter{interactive: true, answers: map[string]Answer{"unselected-agents": {Values: []string{"no"}}}}
-	application := installedApplication(succeeding(), prompter, nil, "claude", "codex")
-
-	runSetupCLI(t, application, "install", "--agent", "codex", "--project", root)
-
-	if _, asked := prompter.question("unselected-agents"); !asked {
-		t.Fatal("want the offer on install --agent for a configured project")
-	}
-}
-
-// --agent narrows the run, so a yes would not apply to it: no question, the
-// notice still reports.
-func TestAgentNarrowedRunReportsWithoutAsking(t *testing.T) {
-	t.Parallel()
-
-	root := storedProject(t)
-	prompter := &recordingPrompter{interactive: true}
-	application := installedApplication(succeeding(), prompter, nil, "claude", "codex")
-
-	_, stderr, _ := runSetupCLI(t, application, "realize", "--agent", "codex", "--project", root)
-
-	if _, asked := prompter.question("unselected-agents"); asked {
-		t.Fatal("asked to add agents on a run --agent narrows")
-	}
-	if !strings.Contains(stderr, "installed_agent_not_selected") {
-		t.Fatalf("stderr = %q, want the notice", stderr)
-	}
-}
-
-func TestInteractiveRunOffersToAddUnselectedAgents(t *testing.T) {
-	t.Parallel()
-
-	for _, answer := range []string{"yes", "no"} {
-		t.Run(answer, func(t *testing.T) {
-			t.Parallel()
-			root := storedProject(t)
-			inner := succeeding()
-			var duringRun []string
-			inner.during = func() { duringRun = loadedProject(t, root).Agents }
-			prompter := &recordingPrompter{interactive: true, answers: map[string]Answer{"unselected-agents": {Values: []string{answer}}}}
-			application := installedApplication(inner, prompter, nil, "claude")
-
-			_, stderr, exitCode := runSetupCLI(t, application, "update", "--project", root)
-
-			if exitCode != cli.ExitSuccess || len(inner.calls) != 1 {
-				t.Fatalf("exit = %d, calls = %d, stderr = %q", exitCode, len(inner.calls), stderr)
-			}
-			if _, asked := prompter.question("unselected-agents"); !asked {
-				t.Fatal("want the offer to add the agent")
-			}
-			if answer == "yes" && !reflect.DeepEqual(duringRun, []string{"claude-code", "codex"}) {
-				t.Fatalf("agents when the command ran = %#v, want the yes applied before it", duringRun)
-			}
-			got := loadedProject(t, root).Agents
-			if answer == "yes" && !reflect.DeepEqual(got, []string{"claude-code", "codex"}) {
-				t.Fatalf("agents = %#v, want claude-code added", got)
-			}
-			if answer == "no" && !reflect.DeepEqual(got, []string{"codex"}) {
-				t.Fatalf("agents = %#v, want them unchanged", got)
-			}
-			if (answer == "yes") == strings.Contains(stderr, "installed_agent_not_selected") {
-				t.Fatalf("answer %s stderr = %q: notice must remain only when declined", answer, stderr)
-			}
-		})
-	}
-}
-
-func TestOfferIsNeverAskedForConflictsDryRunsOrFreshness(t *testing.T) {
-	t.Parallel()
-
-	dryRun := &recordingPrompter{interactive: true}
-	runSetupCLI(t, installedApplication(succeeding(), dryRun, nil, "claude"), "realize", "--dry-run", "--project", storedProject(t))
-	if len(dryRun.asked) != 0 {
-		t.Fatalf("asked %#v on a dry run, want no prompt", dryRun.asked)
-	}
-	root := configuredProject(t, "schemaVersion: 7\nagents:\n  - claude-code\n  - cursor\n  - grok\nsharedSkills: true\nfreshness: outdated\n")
-	prompter := &recordingPrompter{interactive: true}
-	_, stderr, _ := runSetupCLI(t, installedApplication(succeeding(), prompter, nil, "claude", "grok", "copilot"), "realize", "--project", root)
-	if len(prompter.asked) != 0 {
-		t.Fatalf("asked %#v for a stored selection that already conflicts, want the notice only", prompter.asked)
-	}
-	if !strings.Contains(stderr, "copilot sees two package skill trees") || strings.Contains(stderr, "acr init --agent") {
-		t.Fatalf("stderr = %q, want the conflict and no command", stderr)
-	}
-}
-
-// An interactive terminal never asks inside a machine-readable run.
-func TestOfferIsNeverAskedUnderJSON(t *testing.T) {
-	t.Parallel()
-
-	root := storedProject(t)
-	prompter := &recordingPrompter{interactive: true}
-	application := installedApplication(succeeding(), prompter, nil, "claude")
-
-	runSetupCLI(t, application, "realize", "--project", root, "--json")
-
-	if len(prompter.asked) != 0 {
-		t.Fatalf("asked %#v under --json, want no question", prompter.asked)
 	}
 }
 
@@ -826,301 +777,6 @@ type racingPrompter struct {
 func (prompter *racingPrompter) Ask(ctx context.Context, question Question) (Answer, error) {
 	prompter.before()
 	return prompter.recordingPrompter.Ask(ctx, question)
-}
-
-// A yes never overwrites a selection written while the question waited.
-func TestYesKeepsASelectionChangedWhileAsking(t *testing.T) {
-	t.Parallel()
-
-	root := storedProject(t)
-	const newer = "schemaVersion: 2\nagents:\n  - codex\n  - cursor\nfreshness: none\n"
-	prompter := &racingPrompter{
-		recordingPrompter: *yesPrompter(),
-		before: func() {
-			if err := os.WriteFile(filepath.Join(root, dependency.ProjectFilename), []byte(newer), 0o644); err != nil {
-				t.Error(err)
-			}
-		},
-	}
-	inner := succeeding()
-	application := installedApplication(inner, prompter, nil, "claude")
-
-	_, stderr, exitCode := runSetupCLI(t, application, "update", "--project", root)
-
-	if exitCode != cli.ExitSuccess || len(inner.calls) != 1 {
-		t.Fatalf("exit = %d, calls = %d, stderr = %q, want the command to run", exitCode, len(inner.calls), stderr)
-	}
-	project := loadedProject(t, root)
-	if !reflect.DeepEqual(project.Agents, []string{"codex", "cursor"}) || project.Freshness != "none" {
-		t.Fatalf("agents = %#v, freshness = %q, want the newer selection kept", project.Agents, project.Freshness)
-	}
-	for _, want := range []string{"changed while ACR asked", "now selects codex, cursor", "acr init --agent claude-code --agent codex --agent cursor"} {
-		if !strings.Contains(stderr, want) {
-			t.Fatalf("stderr = %q, want %q", stderr, want)
-		}
-	}
-	if got := strings.Count(stderr, "installed_agent_not_selected"); got != 1 {
-		t.Fatalf("stderr = %q, want one notice, got %d", stderr, got)
-	}
-}
-
-// A change to any other field while the question waits also voids the yes.
-func TestYesWritesNothingWhenAnotherFieldChangedWhileAsking(t *testing.T) {
-	t.Parallel()
-
-	root := storedProject(t)
-	const newer = "schemaVersion: 2\nagents:\n  - codex\nfreshness: none\n"
-	prompter := &racingPrompter{
-		recordingPrompter: *yesPrompter(),
-		before: func() {
-			if err := os.WriteFile(filepath.Join(root, dependency.ProjectFilename), []byte(newer), 0o644); err != nil {
-				t.Error(err)
-			}
-		},
-	}
-	application := installedApplication(succeeding(), prompter, nil, "claude")
-
-	_, stderr, exitCode := runSetupCLI(t, application, "update", "--project", root)
-
-	if exitCode != cli.ExitSuccess {
-		t.Fatalf("exit = %d, stderr = %q", exitCode, stderr)
-	}
-	got, err := os.ReadFile(filepath.Join(root, dependency.ProjectFilename))
-	if err != nil || string(got) != newer {
-		t.Fatalf("agents.yaml = %q, err = %v, want the concurrent change untouched", got, err)
-	}
-	if !strings.Contains(stderr, "changed while ACR asked") || !strings.Contains(stderr, "now selects codex") {
-		t.Fatalf("stderr = %q, want the live state and command", stderr)
-	}
-}
-
-// When agents.yaml changes after a yes and the command then fails, the notice
-// reports the live selection and gives no realize advice for dropped agents.
-func TestFailedCommandReportsLiveSelectionAfterChange(t *testing.T) {
-	t.Parallel()
-
-	root := storedProject(t)
-	inner := &scriptedApplication{outcomes: []scriptedOutcome{{err: &cli.Error{ExitCode: cli.ExitOperational, Code: "fetch_failed", Message: "fetch interrupted"}}}}
-	inner.during = func() {
-		if err := os.WriteFile(filepath.Join(root, dependency.ProjectFilename), []byte("schemaVersion: 2\nagents:\n  - codex\nfreshness: outdated\n"), 0o644); err != nil {
-			t.Error(err)
-		}
-	}
-	application := installedApplication(inner, yesPrompter(), nil, "claude")
-
-	_, stderr, exitCode := runSetupCLI(t, application, "update", "--project", root)
-
-	if exitCode == cli.ExitSuccess {
-		t.Fatalf("exit = %d, want the command's failure", exitCode)
-	}
-	if strings.Count(stderr, cli.CodeSelectedAgentsChanged) != 1 || strings.Contains(stderr, cli.CodeSelectedAgentsNotRealized) || !strings.Contains(stderr, "no longer all selected") || strings.Contains(stderr, "run 'acr realize'") {
-		t.Fatalf("stderr = %q, want the live selection and no realize advice", stderr)
-	}
-}
-
-// The yes is judged against the live instruction layout under the claim: a
-// layout that changed while ACR asked writes nothing and says why.
-func TestYesWritesNothingWhenTheLayoutRefusesAfterAsking(t *testing.T) {
-	t.Parallel()
-
-	root := configuredProject(t, sharedSkillsProject)
-	prompter := &racingPrompter{
-		recordingPrompter: *yesPrompter(),
-		before: func() {
-			if err := os.WriteFile(filepath.Join(root, "AGENTS.override.md"), []byte("Project notes.\n"), 0o644); err != nil {
-				t.Error(err)
-			}
-		},
-	}
-	inner := succeeding()
-	application := installedApplication(inner, prompter, nil, "agy")
-
-	_, stderr, exitCode := runSetupCLI(t, application, "update", "--project", root)
-
-	if exitCode != cli.ExitSuccess || len(inner.calls) != 1 {
-		t.Fatalf("exit = %d, calls = %d, stderr = %q, want the command to run", exitCode, len(inner.calls), stderr)
-	}
-	if got := loadedProject(t, root).Agents; !reflect.DeepEqual(got, []string{"codex"}) {
-		t.Fatalf("agents = %#v, want nothing written", got)
-	}
-	if !strings.Contains(stderr, "the yes was not written") || strings.Count(stderr, "installed_agent_not_selected") != 1 {
-		t.Fatalf("stderr = %q, want one notice with the refusal", stderr)
-	}
-}
-
-func writeInvalidStateFile(t *testing.T, root, filename, body string) {
-	t.Helper()
-	path := filepath.Join(root, filename)
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestInvalidStateSkipsOfferAndNamesFile(t *testing.T) {
-	t.Parallel()
-
-	const invalidPolicy = "schemaVersion: 2\nagents: [codex]\nfreshness: bogus\n"
-	for _, test := range []struct {
-		name, project, lock, filename string
-	}{
-		{"malformed project", "schemaVersion: 2\nagents: [\n", "", dependency.ProjectFilename},
-		{"invalid policy", invalidPolicy, "", dependency.ProjectFilename},
-		{"malformed lock", "", "dependencies: [\n", dependency.LockFilename},
-		{"invalid lock entry", "", "schemaVersion: 2\ndependencies: [{}]\n", dependency.LockFilename},
-		{"lock schema fails before policy", invalidPolicy, "schemaVersion: 999\n", dependency.LockFilename},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			root := storedProject(t)
-			if test.project != "" {
-				writeInvalidStateFile(t, root, dependency.ProjectFilename, test.project)
-			}
-			if test.lock != "" {
-				writeInvalidStateFile(t, root, dependency.LockFilename, test.lock)
-			}
-			prompter := yesPrompter()
-			application := installedApplication(succeeding(), prompter, nil, "claude")
-
-			_, stderr, _ := runSetupCLI(t, application, "update", "--project", root)
-
-			if _, asked := prompter.question("unselected-agents"); asked {
-				t.Fatalf("asked to add agents with an invalid %s", test.filename)
-			}
-			if !strings.Contains(stderr, "could not load the project state") || !strings.Contains(stderr, "did not offer") || !strings.Contains(stderr, test.filename) {
-				t.Fatalf("stderr = %q, want the skipped offer to identify %s for repair", stderr, test.filename)
-			}
-		})
-	}
-}
-
-func TestSymlinkedStateDirectorySkipsOfferAndNamesDirectory(t *testing.T) {
-	t.Parallel()
-
-	root := storedProject(t)
-	if err := os.Symlink(t.TempDir(), filepath.Join(root, ".agents")); err != nil {
-		t.Fatal(err)
-	}
-	prompter := yesPrompter()
-	application := installedApplication(succeeding(), prompter, nil, "claude")
-
-	_, stderr, _ := runSetupCLI(t, application, "update", "--project", root)
-
-	if _, asked := prompter.question("unselected-agents"); asked {
-		t.Fatal("asked to add agents with a symlinked state directory")
-	}
-	if !strings.Contains(stderr, "did not offer") || !strings.Contains(stderr, ".agents must be a directory") ||
-		strings.Contains(stderr, "fix "+dependency.LockFilename) || strings.Contains(stderr, "fix the file it names") {
-		t.Fatalf("stderr = %q, want the refusal to direct repair to the state directory", stderr)
-	}
-}
-
-func TestMalformedLockAfterYesKeepsRealizeAdvice(t *testing.T) {
-	t.Parallel()
-
-	root := storedProject(t)
-	inner := &scriptedApplication{outcomes: []scriptedOutcome{{err: &cli.Error{ExitCode: cli.ExitOperational, Code: "fetch_failed", Message: "fetch interrupted"}}}}
-	inner.during = func() { writeInvalidStateFile(t, root, dependency.LockFilename, "dependencies: [\n") }
-	application := installedApplication(inner, yesPrompter(), nil, "claude")
-
-	_, stderr, exitCode := runSetupCLI(t, application, "update", "--project", root)
-
-	if exitCode != cli.ExitOperational || !strings.Contains(stderr, "fetch interrupted") {
-		t.Fatalf("exit = %d, stderr = %q, want the original command failure", exitCode, stderr)
-	}
-	if strings.Contains(stderr, cli.CodeSelectedAgentsChanged) || strings.Count(stderr, cli.CodeSelectedAgentsNotRealized) != 1 || !strings.Contains(stderr, "now selects claude-code, codex; run 'acr realize'") {
-		t.Fatalf("stderr = %q, want the accepted selection and realize advice despite the malformed lock", stderr)
-	}
-}
-
-// A command that fails after a yes keeps the selection and says to realize it.
-func TestFailedCommandAfterYesSaysToRealize(t *testing.T) {
-	t.Parallel()
-
-	root := storedProject(t)
-	inner := &scriptedApplication{outcomes: []scriptedOutcome{{err: &cli.Error{ExitCode: cli.ExitOperational, Code: "fetch_failed", Message: "fetch interrupted"}}}}
-	application := installedApplication(inner, yesPrompter(), nil, "claude")
-
-	_, stderr, exitCode := runSetupCLI(t, application, "update", "--project", root)
-
-	if exitCode == cli.ExitSuccess {
-		t.Fatalf("exit = %d, want the command's failure", exitCode)
-	}
-	if got := loadedProject(t, root).Agents; !reflect.DeepEqual(got, []string{"claude-code", "codex"}) {
-		t.Fatalf("agents = %#v, want the yes kept", got)
-	}
-	if strings.Count(stderr, cli.CodeSelectedAgentsNotRealized) != 1 || !strings.Contains(stderr, "now selects claude-code, codex; run 'acr realize'") {
-		t.Fatalf("stderr = %q, want one notice naming the selection and acr realize", stderr)
-	}
-}
-
-// A pending journal that would restore agents.yaml blocks the write, so the
-// offer only reports and realization recovers the journal.
-func TestPendingAgentsJournalLeavesTheOfferReportOnly(t *testing.T) {
-	t.Parallel()
-
-	root := storedProject(t)
-	content, err := os.ReadFile(filepath.Join(root, dependency.ProjectFilename))
-	if err != nil {
-		t.Fatal(err)
-	}
-	journal := filepath.Join(root, ".agents", ".acr-transactions", "interrupted")
-	if err := os.MkdirAll(journal, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	manifest := fmt.Sprintf(`{"schemaVersion":1,"id":"interrupted","entries":[{"path":%q,"afterExists":true,"afterHash":"sha256:%x","afterMode":420}]}`,
-		dependency.ProjectFilename, sha256.Sum256(content))
-	if err := os.WriteFile(filepath.Join(journal, "manifest.json"), []byte(manifest), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	prompter := yesPrompter()
-	inner := succeeding()
-	application := installedApplication(inner, prompter, nil, "claude")
-
-	_, stderr, exitCode := runSetupCLI(t, application, "realize", "--project", root)
-
-	if exitCode != cli.ExitSuccess || len(inner.calls) != 1 {
-		t.Fatalf("exit = %d, calls = %d, stderr = %q, want realize to run", exitCode, len(inner.calls), stderr)
-	}
-	if _, asked := prompter.question("unselected-agents"); asked {
-		t.Fatal("asked to add agents while a journal blocks the write")
-	}
-	if !strings.Contains(stderr, "installed_agent_not_selected") || !strings.Contains(stderr, "acr init --agent claude-code --agent codex") {
-		t.Fatalf("stderr = %q, want the notice and command", stderr)
-	}
-}
-
-func yesPrompter() *recordingPrompter {
-	return &recordingPrompter{interactive: true, answers: map[string]Answer{"unselected-agents": {Values: []string{"yes"}}}}
-}
-
-// The first-run setup question already settled the selection.
-func TestFirstInstallDoesNotOfferAgentsTheSetupQuestionJustLeftOut(t *testing.T) {
-	t.Parallel()
-
-	root := t.TempDir()
-	prompter := &recordingPrompter{interactive: true, answers: map[string]Answer{
-		"agents":            {Values: []string{"codex"}},
-		"freshness":         {Values: []string{"outdated"}},
-		"unselected-agents": {Values: []string{"yes"}},
-	}}
-	inner := succeeding()
-	application := installedApplication(inner, prompter, nil, "claude")
-
-	if _, err := application.Execute(t.Context(), installInvocation(root)); err != nil {
-		t.Fatal(err)
-	}
-
-	if _, asked := prompter.question("agents"); !asked {
-		t.Fatal("want the first-run agents question")
-	}
-	if _, asked := prompter.question("unselected-agents"); asked {
-		t.Fatalf("asked %#v, want no offer right after the setup question", prompter.asked)
-	}
-	if inner.chosen == nil || !reflect.DeepEqual(inner.chosen.Agents, []string{"codex"}) {
-		t.Fatalf("chosen = %#v, want the setup answer", inner.chosen)
-	}
 }
 
 // An edit while the prompt is open belongs to the next local install. The
@@ -1200,5 +856,529 @@ func TestPreviewOffersCommandsThatSaveTheOptionalAgents(t *testing.T) {
 	}
 	if got := loadedProject(t, root).Agents; !reflect.DeepEqual(got, []string{"codex"}) {
 		t.Fatalf("preview wrote selection %v", got)
+	}
+}
+
+func TestInstallEnablesSharingWithoutAsking(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("local package installs require Unix")
+	}
+	t.Setenv("ACR_STATE_HOME", t.TempDir())
+	root := configuredProject(t, "schemaVersion: 6\nagents: [antigravity]\nfreshness: none\nsharedSkills: false # private\n")
+	if out, err := exec.Command("git", "-C", root, "init", "-q").CombinedOutput(); err != nil {
+		t.Fatalf("git init: %s: %v", out, err)
+	}
+	source := filepath.Join(t.TempDir(), "plugin")
+	if err := os.CopyFS(source, os.DirFS("../preserve/testdata/markdown-existing/package")); err != nil {
+		t.Fatal(err)
+	}
+	prompt := &recordingPrompter{interactive: true}
+	app := NewApplication(realizeapp.NewApplication(nil), prompt, machineWith(), unreachableGitHub{})
+	_, stderr, code := runSetupCLI(t, app, "install", "--project", root, "file:"+source)
+	if code != 0 || !loadedProject(t, root).SharedSkills || strings.Count(stderr, "shared_skills_enabled") != 1 {
+		t.Fatalf("install: exit %d, questions %+v: %s", code, prompt.asked, stderr)
+	}
+}
+
+func TestInstallChecksNewRuleWithAddedAgent(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("local package installs require Unix")
+	}
+	t.Setenv("ACR_STATE_HOME", t.TempDir())
+	root := configuredProject(t, "schemaVersion: 6\nagents: [antigravity, codex]\nfreshness: none\n")
+	source := filepath.Join(t.TempDir(), "rules")
+	if err := os.CopyFS(source, os.DirFS("../../examples/minimal")); err != nil {
+		t.Fatal(err)
+	}
+	prompt := &recordingPrompter{interactive: true, answers: map[string]Answer{"install-setup": {Values: []string{"add"}}}}
+	app := NewApplication(realizeapp.NewApplication(nil), prompt, machineWith(), unreachableGitHub{})
+	before := hashTree(t, root)
+	args := []string{"install", "--project", root, "--agent", "cursor", "--lock-only", "file:" + source}
+	for _, extra := range [][]string{{"--dry-run"}, nil} {
+		_, stderr, code := runSetupCLI(t, app, append(args, extra...)...)
+		question, asked := prompt.question("delivery-agent")
+		if code != cli.ExitUsage || !asked || !strings.Contains(question.Prompt, "twice") || !strings.Contains(stderr, "cancelled") || !reflect.DeepEqual(hashTree(t, root), before) {
+			t.Fatalf("incompatible addition %v: exit %d: %s", extra, code, stderr)
+		}
+	}
+}
+
+func TestInitAddingAntigravityEnablesSharing(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("local package installs require Unix")
+	}
+	t.Setenv("ACR_STATE_HOME", t.TempDir())
+	root := configuredProject(t, "schemaVersion: 6\nagents: [codex]\nfreshness: none\nsharedSkills: false # private\n")
+	source := filepath.Join(t.TempDir(), "skill")
+	if err := os.CopyFS(source, os.DirFS("../preserve/testdata/markdown-existing/package")); err != nil {
+		t.Fatal(err)
+	}
+	prompt := &recordingPrompter{interactive: true}
+	app := NewApplication(realizeapp.NewApplication(nil), prompt, machineWith(), unreachableGitHub{})
+	if _, stderr, code := runSetupCLI(t, app, "install", "--lock-only", "--project", root, "file:"+source); code != 0 {
+		t.Fatal(stderr)
+	}
+	_, stderr, code := runSetupCLI(t, app, "init", "--project", root, "--agent", "codex", "--agent", "antigravity", "--non-interactive")
+	if code != 0 || !loadedProject(t, root).SharedSkills || strings.Count(stderr, "shared_skills_enabled") != 1 {
+		t.Fatalf("init: exit %d, questions %+v: %s", code, prompt.asked, stderr)
+	}
+}
+
+// Parse the printed shell command and confine its execution to this fixture.
+func printedSetupArgs(t *testing.T, root, command string) []string {
+	t.Helper()
+	out, err := exec.Command("sh", "-c", `acr() { printf '%s\0' "$@"; }; `+command).Output()
+	if err != nil {
+		t.Fatalf("%s: %v", command, err)
+	}
+	args := strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00")
+	i := slices.Index(args, "--project")
+	if i < 0 || i+1 >= len(args) || args[i+1] != root {
+		t.Fatalf("expected a command scoped to %s, got %s", root, command)
+	}
+	return args
+}
+
+func TestInstallConflictRecovery(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("local package installs require Unix")
+	}
+	t.Setenv("ACR_STATE_HOME", t.TempDir())
+	for _, format := range []string{"--non-interactive", "--json"} {
+		for _, keep := range []string{"Cursor", "Antigravity"} {
+			t.Run(format+"/"+keep, func(t *testing.T) {
+				base := t.TempDir()
+				root := filepath.Join(base, "project")
+				if out, err := exec.Command("git", "init", "-q", root).CombinedOutput(); err != nil {
+					t.Fatalf("git init: %s: %v", out, err)
+				}
+				fixture := "../../examples/minimal"
+				if format == "--json" {
+					fixture = "../adaptertest/testdata/skill-reference-boundary/package"
+				}
+				if err := os.CopyFS(filepath.Join(base, "plugin"), os.DirFS(fixture)); err != nil {
+					t.Fatal(err)
+				}
+				app := NewApplication(realizeapp.NewApplication(nil), &recordingPrompter{}, machineWith("cursor"), unreachableGitHub{})
+				stdout, message, code := runSetupCLI(t, app, "install", "--project", root, "--agent", "codex", "--agent", "cursor", "--agent=antigravity", "--freshness", "none", "--dry-run", format, "../plugin")
+				if code != cli.ExitConflict {
+					t.Fatalf("expected conflict, exit %d: %s %s", code, stdout, message)
+				}
+				if format == "--json" {
+					var response struct {
+						Error struct{ Message string }
+					}
+					if err := json.Unmarshal([]byte(message), &response); err != nil {
+						t.Fatal(err)
+					}
+					message = response.Error.Message
+				}
+				marker := "Remove " + map[string]string{"Cursor": "antigravity", "Antigravity": "cursor"}[keep] + ": acr "
+				sharing := keep == "Antigravity" && format == "--json"
+				_, rest, found := strings.Cut(message, marker)
+				line, _, _ := strings.Cut(rest, "\n")
+				if !found {
+					t.Fatalf("missing %s in %s", marker, message)
+				}
+				args := printedSetupArgs(t, root, "acr "+line)
+				if out, stderr, code := runSetupCLI(t, app, args...); code != 0 {
+					t.Fatalf("%s exited %d: %s %s", line, code, out, stderr)
+				}
+				assertNoProjectFile(t, root)
+				i := slices.Index(args, "--dry-run")
+				if i < 0 {
+					t.Fatalf("expected install preview: %s", line)
+				}
+				if out, stderr, code := runSetupCLI(t, app, slices.Delete(args, i, i+1)...); code != 0 {
+					t.Fatalf("apply exited %d: %s %s", code, out, stderr)
+				}
+				saved := loadedProject(t, root)
+				want := []string{"codex", "cursor"}
+				if keep == "Antigravity" {
+					want = []string{"antigravity", "codex"}
+				}
+				if !slices.Equal(saved.Agents, want) || saved.Freshness != "none" || saved.SharedSkills != sharing || len(saved.Dependencies) != 1 {
+					t.Fatalf("recovery saved %+v", saved)
+				}
+			})
+		}
+	}
+}
+
+func TestRealizeConflictRetryUsesSavedChoice(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("local package installs require Unix")
+	}
+	t.Setenv("ACR_STATE_HOME", t.TempDir())
+	root := t.TempDir()
+	source := filepath.Join(t.TempDir(), "rules")
+	if err := os.CopyFS(source, os.DirFS("../../examples/minimal")); err != nil {
+		t.Fatal(err)
+	}
+	app := NewApplication(realizeapp.NewApplication(nil), &recordingPrompter{}, machineWith(), unreachableGitHub{})
+	if _, stderr, code := runSetupCLI(t, app, "install", "file:"+source, "--lock-only", "--agent", "codex", "--freshness", "none", "--project", root); code != 0 {
+		t.Fatal(stderr)
+	}
+	_, message, code := runSetupCLI(t, app, "realize", "--project", root, "--agent", "cursor", "--agent", "antigravity")
+	if code != cli.ExitConflict {
+		t.Fatalf("expected conflict, exit %d: %s", code, message)
+	}
+	for _, prefix := range []string{"Remove cursor: ", "Then retry: "} {
+		_, rest, ok := strings.Cut(message, prefix)
+		if !ok {
+			t.Fatal(message)
+		}
+		line, _, _ := strings.Cut(rest, "\n")
+		if _, stderr, code := runSetupCLI(t, app, printedSetupArgs(t, root, line)...); code != 0 {
+			t.Fatalf("%s: %s", line, stderr)
+		}
+	}
+	if saved := loadedProject(t, root); !slices.Equal(saved.Agents, []string{"antigravity", "codex"}) || saved.Freshness != "none" {
+		t.Fatalf("recovery saved %+v", saved)
+	}
+
+	// A saved conflict reaches the interactive recovery question without --agent.
+	state, err := dependency.LoadState(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.Project.Agents = append(state.Project.Agents, "cursor")
+	if err := dependency.WriteState(root, state); err != nil {
+		t.Fatal(err)
+	}
+	before := hashTree(t, root)
+	prompt := &recordingPrompter{interactive: true}
+	interactive := NewApplication(realizeapp.NewApplication(nil), prompt, machineWith(), unreachableGitHub{})
+	_, message, code = runSetupCLI(t, interactive, "realize", "--project", root)
+	if _, asked := prompt.question("delivery-agent"); !asked || code != cli.ExitUsage || !strings.HasSuffix(strings.TrimSpace(message), "Nothing was written.") || !reflect.DeepEqual(before, hashTree(t, root)) {
+		t.Fatalf("cancelled realize exit %d: %s", code, message)
+	}
+}
+
+func TestInitWithoutSkills(t *testing.T) {
+	t.Setenv("ACR_STATE_HOME", t.TempDir())
+	for _, agent := range setup.SupportedAgents() {
+		t.Run(agent, func(t *testing.T) {
+			root := t.TempDir()
+			prompt := &recordingPrompter{interactive: true}
+			app := NewApplication(realizeapp.NewApplication(nil), prompt, machineWith(), unreachableGitHub{})
+			_, stderr, code := runSetupCLI(t, app, "init", "--project", root, "--agent", agent, "--freshness", "none")
+			if code != 0 || loadedProject(t, root).SharedSkills {
+				t.Fatalf("questions %+v, exit %d: %s", prompt.asked, code, stderr)
+			}
+		})
+	}
+}
+
+func TestAntigravitySharingRecovery(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("local package installs require Unix")
+	}
+	t.Setenv("ACR_STATE_HOME", t.TempDir())
+	source := filepath.Join(t.TempDir(), "skill")
+	if err := os.CopyFS(source, os.DirFS("../preserve/testdata/markdown-existing/package")); err != nil {
+		t.Fatal(err)
+	}
+	rules := filepath.Join(t.TempDir(), "rules")
+	if err := os.CopyFS(rules, os.DirFS("../../examples/minimal")); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, saved, marker string
+		locked, command     []string
+	}{
+		{"rule host", "antigravity", "Run acr init ", []string{source, rules}, []string{"install", "--non-interactive"}},
+		{"installed agent", "codex", "\nacr init ", []string{source}, []string{"realize", "--non-interactive"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := configuredProject(t, "schemaVersion: 6\nagents: ["+tc.saved+"]\nfreshness: none\nsharedSkills: false\n")
+			if out, err := exec.Command("git", "-C", root, "init", "-q").CombinedOutput(); err != nil {
+				t.Fatalf("git init: %s: %v", out, err)
+			}
+			prompt := &recordingPrompter{interactive: true, answers: map[string]Answer{
+				"agents": {Values: []string{"antigravity"}},
+			}}
+			app := NewApplication(realizeapp.NewApplication(nil), prompt, machineWith("agy"), unreachableGitHub{})
+			run := func(args ...string) (string, int) {
+				_, stderr, code := runSetupCLI(t, app, append(args, "--project", root)...)
+				return stderr, code
+			}
+			for _, path := range tc.locked {
+				if stderr, code := run("install", "--lock-only", "file:"+path); code != 0 {
+					t.Fatal(stderr)
+				}
+			}
+			stderr, code := run(tc.command...)
+			if tc.name == "rule host" {
+				if code != cli.ExitConflict || strings.Contains(stderr, "acr init") || !strings.Contains(stderr, "companion agent") {
+					t.Fatal(stderr)
+				}
+				return
+			}
+			_, rest, ok := strings.Cut(stderr, tc.marker)
+			if !ok {
+				t.Fatalf("missing init command (exit %d): %s", code, stderr)
+			}
+			line, tail, _ := strings.Cut("acr init "+rest, "\n")
+			if _, stderr, exit := runSetupCLI(t, app, printedSetupArgs(t, root, line)...); exit != 0 {
+				t.Fatalf("printed %s exited %d: %s", line, exit, stderr)
+			}
+			if code != cli.ExitSuccess {
+				_, tail, ok = strings.Cut(tail, "Then retry: ")
+				if !ok {
+					t.Fatalf("missing retry in %s", stderr)
+				}
+			}
+			command, _, _ := strings.Cut(tail, "\n")
+			if _, stderr, code := runSetupCLI(t, app, printedSetupArgs(t, root, command)...); code != 0 {
+				t.Errorf("retry exited %d: %s", code, stderr)
+			}
+			project := loadedProject(t, root)
+			want := []string{"antigravity"}
+			if tc.saved == "codex" {
+				want = append(want, "codex")
+			}
+			if !project.SharedSkills || !slices.Equal(project.Agents, want) || project.Freshness != "none" || len(project.Dependencies) == 0 {
+				t.Fatalf("recovery saved %+v", project)
+			}
+		})
+	}
+}
+
+func TestAntigravityWithheldRecovery(t *testing.T) {
+	root := t.TempDir()
+	app := installedApplication(nil, &recordingPrompter{}, nil, "agy", "codex")
+	args := []string{"init", "--project", root, "--non-interactive"}
+	_, stderr, code := runSetupCLI(t, app, args...)
+	_, rest, ok := strings.Cut(stderr, "run 'acr init ")
+	flags, _, closed := strings.Cut(rest, "'")
+	if code != 0 || !ok || !closed {
+		t.Fatalf("missing recovery (exit %d): %s", code, stderr)
+	}
+	if _, stderr, code := runSetupCLI(t, app, append([]string{"init", "--project", root}, strings.Fields(flags)...)...); code != 0 {
+		t.Fatal(stderr)
+	}
+	if _, stderr, code := runSetupCLI(t, app, args...); code != 0 {
+		t.Fatal(stderr)
+	}
+	if saved := loadedProject(t, root); !saved.SharedSkills || !contains(saved.Agents, "antigravity") {
+		t.Fatalf("recovery saved %+v", saved)
+	}
+}
+
+func TestSelectionConflictMatrix(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("local package installs require Unix")
+	}
+	t.Setenv("ACR_STATE_HOME", t.TempDir())
+	scripts := t.TempDir()
+	writeTestFile(t, filepath.Join(scripts, "agent-plugin.yaml"), "schemaVersion: 1\nname: example/scripts\nversion: 1.0.0\nsource: {repository: https://github.com/example/scripts}\nartifacts:\n  scripts: [{id: work, path: work.sh}]\n")
+	writeTestFile(t, filepath.Join(scripts, "work.sh"), "#!/bin/sh\nexit 0\n")
+	for _, fixture := range []struct{ name, path string }{
+		{"skills", "../preserve/testdata/markdown-existing/package"},
+		{"rules", "../../examples/minimal"},
+		{"scripts", scripts},
+	} {
+		source := filepath.Join(t.TempDir(), "plugin's files")
+		if err := os.CopyFS(source, os.DirFS(fixture.path)); err != nil {
+			t.Fatal(err)
+		}
+		for _, command := range []string{"install", "init"} {
+			root := t.TempDir()
+			app := NewApplication(realizeapp.NewApplication(nil), &recordingPrompter{}, machineWith(), unreachableGitHub{})
+			if fixture.name == "scripts" && command == "install" {
+				t.Run("scripts/lock-only", func(t *testing.T) {
+					project := t.TempDir()
+					_, msg, code := runSetupCLI(t, app, "install", source, "--project", project, "--lock-only", "--agent", "grok", "--agent", "antigravity", "--freshness", "none")
+					reason, retry, found := strings.Cut(msg, "acr install ")
+					if code != cli.ExitUsage || !found || !strings.Contains(reason, "grok") || !strings.Contains(reason, "antigravity") {
+						t.Fatal(msg)
+					}
+					line, _, _ := strings.Cut(retry, "\n")
+					args := printedSetupArgs(t, project, "acr install "+line)
+					if _, stderr, code := runSetupCLI(t, app, args...); code != 0 || !slices.Contains(args, "--lock-only") {
+						t.Fatalf("%s exited %d: %s", line, code, stderr)
+					}
+				})
+			}
+			preview := command == "init"
+			if preview {
+				_, msg, code := runSetupCLI(t, app, "install", source, "--agent", "codex", "--freshness", "none", "--lock-only", "--project", root)
+				if code != 0 {
+					t.Fatal(msg)
+				}
+			}
+			// Every one-removal subset has a smaller mask. Use its actual CLI
+			// outcome as the independent expectation for the printed alternatives.
+			contents := cli.PackageContents{Rules: fixture.name == "rules", Skills: fixture.name == "skills", Scripts: fixture.name == "scripts"}
+			layout := projectLayout(t.Context(), root, false, false, &contents)
+			valid := map[int]bool{}
+			for mask := 1; mask < 64; mask++ {
+				t.Run(fmt.Sprintf("%s/%s/%02d", fixture.name, command, mask), func(t *testing.T) {
+					project := root
+					args := []string{command, "--freshness", "none"}
+					if preview {
+						args = append(args, "--dry-run")
+					} else {
+						project = t.TempDir()
+						args = append(args, source)
+					}
+					args = append(args, "--project", project)
+					var requested []string
+					for i, id := range setup.SupportedAgents() {
+						if mask&(1<<i) != 0 {
+							requested = append(requested, id)
+							args = append(args, "--agent", id)
+						}
+					}
+					_, msg, code := runSetupCLI(t, app, args...)
+					conflicts := layout.Conflicts(requested)
+					if (code == 0) != (len(conflicts) == 0) {
+						t.Fatalf("selection %v: conflicts %v, exit %d: %s", requested, conflicts, code, msg)
+					}
+					valid[mask] = code == 0
+					if code == 0 {
+						return
+					}
+					if !strings.Contains(msg, "cannot load") && !strings.Contains(msg, "would load") {
+						t.Fatal(msg)
+					}
+					var got []int
+					for line := range strings.SplitSeq(msg, "\n") {
+						label, retry, found := strings.Cut(line, "acr ")
+						if !found || !strings.HasPrefix(retry, "install ") && !strings.HasPrefix(retry, "init ") {
+							continue
+						}
+						var wantAgents []string
+						if label == "Retry with: " {
+							wantAgents = []string{"antigravity", "codex"}
+						} else {
+							removed := strings.TrimSuffix(strings.TrimPrefix(label, "Remove "), ": ")
+							wantAgents = setup.Union(requested)
+							i := slices.Index(wantAgents, removed)
+							if i < 0 {
+								t.Fatal(line)
+							}
+							wantAgents = slices.Delete(wantAgents, i, i+1)
+							got = append(got, mask&^(1<<slices.Index(setup.SupportedAgents(), removed)))
+						}
+						argv := printedSetupArgs(t, project, "acr "+retry)
+						if slices.Contains(argv, "--dry-run") != preview || !strings.Contains(retry, "--freshness none") || argv[0] != command || !preview && !slices.Contains(argv, source) {
+							t.Fatal(line)
+						}
+						var ids []string
+						for i, arg := range argv {
+							if arg == "--agent" {
+								ids = append(ids, argv[i+1])
+							}
+						}
+						if !slices.Equal(ids, wantAgents) {
+							t.Fatalf("%s: want %v", line, wantAgents)
+						}
+						out, stderr, code := runSetupCLI(t, app, argv...)
+						if code != 0 {
+							t.Fatalf("%s exited %d: %s %s", line, code, out, stderr)
+						}
+						if !preview {
+							saved := loadedProject(t, project)
+							if !slices.Equal(saved.Agents, wantAgents) || saved.Freshness != "none" || len(saved.Dependencies) != 1 || saved.Dependencies[0].Path != source {
+								t.Fatalf("%s saved %+v", line, saved)
+							}
+							// Each alternative starts with an empty project at the printed path.
+							if err := os.Rename(project, filepath.Join(t.TempDir(), "installed")); err != nil {
+								t.Fatal(err)
+							}
+							if err := os.Mkdir(project, 0755); err != nil {
+								t.Fatal(err)
+							}
+							continue
+						}
+						names := strings.Join(ids, ", ")
+						exact := strings.Contains(out, " for "+names+".") || strings.Contains(out, "\n"+names+"\n") || len(ids) == 1 && (strings.Contains(out, "select "+names+" with freshness") || strings.Contains(out, "selects "+names+" with freshness"))
+						if !exact {
+							t.Fatalf("%s exited %d: %s %s", line, code, out, stderr)
+						}
+					}
+					var want []int
+					for i := range setup.SupportedAgents() {
+						subset := mask &^ (1 << i)
+						if subset != mask && valid[subset] {
+							want = append(want, subset)
+						}
+					}
+					slices.Sort(want)
+					slices.Sort(got)
+					if !slices.Equal(got, want) {
+						t.Fatalf("offered %v, want %v: %s", got, want, msg)
+					}
+				})
+			}
+		}
+	}
+}
+
+// acceptingPrompter presses Enter on every question: the preselected options.
+type acceptingPrompter struct{ asked []string }
+
+func (*acceptingPrompter) Interactive() bool { return true }
+
+func (p *acceptingPrompter) Ask(_ context.Context, question Question) (Answer, error) {
+	p.asked = append(p.asked, question.ID)
+	return Answer{Values: selectedOptions(question)}, nil
+}
+
+// A first install keeps Antigravity preselected and turns sharing on itself,
+// with one notice, unattended or with Enter alone.
+func TestFirstInstallKeepsAntigravityAndEnablesSharing(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("local package installs require Unix")
+	}
+	for name, prompt := range map[string]Prompter{"non-interactive": &recordingPrompter{}, "Enter only": &acceptingPrompter{}} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("ACR_STATE_HOME", t.TempDir())
+			root := t.TempDir()
+			source := filepath.Join(t.TempDir(), "plugin")
+			if err := os.CopyFS(source, os.DirFS("../preserve/testdata/markdown-existing/package")); err != nil {
+				t.Fatal(err)
+			}
+			app := NewApplication(realizeapp.NewApplication(nil), prompt, machineWith("agy", "codex"), unreachableGitHub{})
+			args := []string{"install", "--project", root, "--freshness", "none", "file:" + source}
+			if name == "non-interactive" {
+				args = append(args, "--non-interactive")
+			}
+			_, stderr, code := runSetupCLI(t, app, args...)
+			project := loadedProject(t, root)
+			if code != 0 || !project.SharedSkills || !slices.Equal(project.Agents, []string{"antigravity", "codex"}) || strings.Count(stderr, "shared_skills_enabled") != 1 {
+				t.Fatalf("exit %d, project %+v: %s", code, project, stderr)
+			}
+			if p, ok := prompt.(*acceptingPrompter); ok && !slices.Equal(p.asked, []string{"agents"}) {
+				t.Fatalf("questions %v, want only the agents", p.asked)
+			}
+		})
+	}
+}
+
+// With every agent detected, the default drops an agent only for a conflict
+// that sharing does not solve, and names it.
+func TestFirstInstallWithEveryAgentDetected(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("local package installs require Unix")
+	}
+	t.Setenv("ACR_STATE_HOME", t.TempDir())
+	root := t.TempDir()
+	source := filepath.Join(t.TempDir(), "plugin")
+	if err := os.CopyFS(source, os.DirFS("../preserve/testdata/markdown-existing/package")); err != nil {
+		t.Fatal(err)
+	}
+	app := NewApplication(realizeapp.NewApplication(nil), &recordingPrompter{}, machineWith("claude", "codex", "cursor-agent", "agy", "grok", "copilot"), unreachableGitHub{})
+	_, stderr, code := runSetupCLI(t, app, "install", "--project", root, "--freshness", "none", "--non-interactive", "file:"+source)
+	project := loadedProject(t, root)
+	if code != 0 || !project.SharedSkills || !slices.Contains(project.Agents, "antigravity") {
+		t.Fatalf("exit %d, project %+v: %s", code, project, stderr)
+	}
+	for _, agent := range setup.SupportedAgents() {
+		if !slices.Contains(project.Agents, agent) && !strings.Contains(stderr, "detected_agent_not_selected: "+agent+" was detected") {
+			t.Errorf("%s left out without a notice: %s", agent, stderr)
+		}
 	}
 }

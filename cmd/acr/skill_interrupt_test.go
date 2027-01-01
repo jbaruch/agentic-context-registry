@@ -93,6 +93,10 @@ func afterSkillChange(err error) error {
 }
 
 func TestSkillInterruptedWrites(t *testing.T) {
+	t.Setenv("CI", "")
+	if err := os.Unsetenv("CI"); err != nil {
+		t.Fatal(err)
+	}
 	binary := skillInterruptBinary(t)
 	for _, operation := range []string{"install", "setup", "upgrade", "reinstall", "unrecorded", "remove", "remove-owned"} {
 		for _, input := range []string{"tty", "pipe"} {
@@ -171,10 +175,20 @@ func interruptSkill(t *testing.T, binary, operation string, terminal *os.File, s
 	cmd := exec.CommandContext(t.Context(), binary, args...)
 	cmd.Env = append(os.Environ(), fmt.Sprintf("ACR_TEST_KILL_STEP=%d", step))
 	cmd.Stdin = strings.NewReader("y\n")
+	var out []byte
+	var err error
 	if terminal != nil {
-		cmd.Stdin = terminal
+		master, slave := openTerminalPair(t)
+		capture := captureTerminal(t, master)
+		cmd.Stdin, cmd.Stdout, cmd.Stderr = terminal, slave, slave
+		err = cmd.Run()
+		if _, writeErr := slave.WriteString("<<end>>"); writeErr != nil {
+			t.Fatal(writeErr)
+		}
+		out = []byte(capture.text(t, "<<end>>"))
+	} else {
+		out, err = cmd.CombinedOutput()
 	}
-	out, err := cmd.CombinedOutput()
 	var exit *exec.ExitError
 	if err != nil && (!errors.As(err, &exit) || exit.Sys().(syscall.WaitStatus).Signal() != syscall.SIGKILL) {
 		t.Fatalf("step %d: %v, %s", step, err, out)

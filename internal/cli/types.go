@@ -79,6 +79,7 @@ type Invocation struct {
 	DryRun                bool
 	LockOnly              bool
 	Track                 bool
+	SharedSkills          bool
 	NonInteractive        bool
 	Agents                []string
 	Freshness             FreshnessPolicy
@@ -114,9 +115,13 @@ type Invocation struct {
 	AcceptReviewedChanges string
 	ExclusionFenceHash    string
 
+	// CheckInstallSetup compares the proposal with the transaction's agents.yaml before writing.
+	CheckInstallSetup func([]byte, InstallSetup) error `json:"-"`
 	// ChooseInstallSetup selects agents after verifying the first package and before committing state.
 	ChooseInstallSetup func(PackageContents) (*InstallSetup, error) `json:"-"`
-	// OfferedAgents is an accepted setup offer pending the capability preflight.
+	// AddingInstallAgents requires package preflight even on a lock-only install.
+	AddingInstallAgents bool `json:"-"`
+	// OfferedAgents stages a selection for preflight. A nil OfferedAgainst expects no agents.yaml.
 	OfferedAgents  []string
 	OfferedAgainst []byte
 }
@@ -139,7 +144,7 @@ type PackageContents struct {
 	Rules, Skills, Scripts bool
 }
 
-// InstallSetup is the selection for an unconfigured project's first install.
+// InstallSetup is the proposed project setup for install.
 type InstallSetup struct {
 	Agents    []string
 	Freshness string

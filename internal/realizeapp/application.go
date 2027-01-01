@@ -37,13 +37,14 @@ func capabilityError(ctx context.Context, err *adapter.UnsupportedError, command
 		}
 	}
 	message := err.TextMessage()
-	if untouched && command == cli.CommandInit && len(err.Choices) != 0 {
-		message += "\nNothing was written."
-	} else if untouched {
-		retry := cli.RecoveryCommand(ctx, command, nil)
+	if untouched {
+		retry := ""
+		if len(err.Choices) > 0 {
+			retry = cli.AfterSetupCommand(ctx, command)
+		}
 		completesCommand := strings.HasSuffix(message, "run "+retry)
 		message += "\nNothing was written."
-		if !completesCommand {
+		if retry != "" && !completesCommand {
 			message += " Then retry: " + retry
 		}
 	}
@@ -80,7 +81,7 @@ func NewWindowsApplication(github dependency.GitHub) cli.Application {
 func checkWindowsSource(invocation cli.Invocation) error {
 	scheme, err := dependency.SourceScheme(invocation.Source)
 	if err != nil || scheme != dependency.SchemeGitHub || invocation.LocalPath != "" || invocation.Reconcile ||
-		len(invocation.Agents) != 0 || invocation.FreshnessExplicit || invocation.IfMissing || invocation.Downgrade != cli.DowngradeUnset {
+		len(invocation.Agents) != 0 || invocation.SharedSkills || invocation.FreshnessExplicit || invocation.IfMissing || invocation.Downgrade != cli.DowngradeUnset {
 		return dependency.WindowsProjectRefusal("Windows install and uninstall require an explicit remote GitHub source and an existing Codex configuration\nsetup and pinning options are not available")
 	}
 	return nil
@@ -217,6 +218,12 @@ func (application *Application) resolveThenRealize(ctx context.Context, invocati
 		return result, afterResolveError(ctx, err, invocation, change.Changed)
 	}
 	message := realizationMessage(mode, realized)
+	if invocation.Command == cli.CommandInstall && len(realized.setupFiles) > 0 {
+		if changeCount(realized.Plan) == 0 {
+			message = "No native changes for " + strings.Join(realized.Agents, ", ") + "."
+		}
+		message += "\nWrote " + strings.Join(realized.setupFiles, " and ") + "."
+	}
 	if realized.RolledBack {
 		message = "Rolled back the interrupted transaction.\n" + message
 	}
@@ -424,7 +431,7 @@ func duplicateConfigRefusal(ctx context.Context, err error, retry cli.Command, s
 
 func realizationError(ctx context.Context, err error, command cli.Command) error {
 	var usage *cli.Error
-	if errors.As(err, &usage) && (usage.Code == "usage" || usage.Code == "not_implemented" || usage.Code == adapter.CodeUnsupportedAdapterCapability || usage.Code == "realization_conflict" || usage.Code == "realization_failed") {
+	if errors.As(err, &usage) && (usage.Code == "usage" || usage.Code == "setup_cancelled" || usage.Code == "not_implemented" || usage.Code == adapter.CodeUnsupportedAdapterCapability || usage.Code == "realization_conflict" || usage.Code == "realization_failed") {
 		return usage
 	}
 	if duplicate := duplicateConfigRefusal(ctx, err, command, "Nothing was written."); duplicate != nil {

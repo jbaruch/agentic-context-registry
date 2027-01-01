@@ -4,16 +4,16 @@ import (
 	"bytes"
 	"fmt"
 	"reflect"
+	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"unicode/utf8"
 
 	"go.yaml.in/yaml/v4"
 )
 
-// PreserveSelectionEdit edits the transaction's original YAML for selection
-// changes and reuses it for subsequent writes of the same declarations.
+// PreserveSelectionEdit applies selection and dependency changes to the original
+// project YAML so unrelated fields retain their exact representation.
 func PreserveSelectionEdit(before, encoded []byte) ([]byte, error) {
 	if len(before) == 0 || bytes.Equal(before, encoded) {
 		return encoded, nil
@@ -29,13 +29,8 @@ func PreserveSelectionEdit(before, encoded []byte) ([]byte, error) {
 	if reflect.DeepEqual(old, next) {
 		return before, nil
 	}
-	// Ordinary dependency rewrites can retire entire declarations or holds.
-	// Preserve the source for selection changes and additive installs.
+	// Canonical input can use the new encoding without losing authored bytes.
 	if slices.Equal(old.Agents, next.Agents) && old.SharedSkills == next.SharedSkills && !reflect.DeepEqual(old.Dependencies, next.Dependencies) {
-		if len(next.Dependencies) <= len(old.Dependencies) && !onlyLocalPathsChanged(old.Dependencies, next.Dependencies) {
-			return encoded, nil
-		}
-		// A canonical input has no authored layout or comments to retain.
 		canonical, err := yaml.Marshal(old)
 		if err != nil {
 			return nil, err
@@ -61,7 +56,13 @@ func PreserveSelectionEdit(before, encoded []byte) ([]byte, error) {
 	if doc.Content[0].Kind != yaml.MappingNode {
 		return nil, fmt.Errorf("expected a mapping in agents.yaml")
 	}
-	if err := e.mapping(doc.Content[0], wanted.Content[0]); err != nil {
+	// Only remove fields that were present in the old model's encoding.
+	// Authored zero values such as sharedSkills: false survive omitempty.
+	var previous yaml.Node
+	if err := previous.Encode(old); err != nil {
+		return nil, err
+	}
+	if err := e.mapping(doc.Content[0], &previous, wanted.Content[0]); err != nil {
 		return nil, err
 	}
 	slices.SortStableFunc(e.edits, func(a, b replacement) int { return b.offset - a.offset })
@@ -81,15 +82,6 @@ func PreserveSelectionEdit(before, encoded []byte) ([]byte, error) {
 		return nil, fmt.Errorf("could not preserve the layout of agents.yaml while updating the project selection. Nothing was written")
 	}
 	return []byte(out), nil
-}
-
-func onlyLocalPathsChanged(old, next []Declaration) bool {
-	return slices.EqualFunc(old, next, func(a, b Declaration) bool {
-		if a.Requested == RequestedLocal && b.Requested == RequestedLocal {
-			a.Path = b.Path
-		}
-		return reflect.DeepEqual(a, b)
-	})
 }
 
 func normalizeSelection(project *Project) {
@@ -124,6 +116,9 @@ func (e *projectEdit) offset(n *yaml.Node) int {
 }
 
 func field(mapping *yaml.Node, key string) *yaml.Node {
+	if mapping == nil {
+		return nil
+	}
 	for i := 0; i < len(mapping.Content); i += 2 {
 		if mapping.Content[i].Value == key {
 			return mapping.Content[i+1]
@@ -133,10 +128,13 @@ func field(mapping *yaml.Node, key string) *yaml.Node {
 }
 
 func inlineYAML(n *yaml.Node) (string, error) {
-	c := *n
-	c.Style |= yaml.FlowStyle
-	b, err := yaml.Marshal(&c)
-	return strings.TrimSuffix(string(b), "\n"), err
+	// Encode in flow context so commas and brackets in a path stay quoted.
+	seq := yaml.Node{Kind: yaml.SequenceNode, Style: yaml.FlowStyle, Content: []*yaml.Node{n}}
+	b, err := yaml.Marshal(&seq)
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSuffix(strings.TrimPrefix(string(b), "["), "]\n"), nil
 }
 
 func (e *projectEdit) insert(node *yaml.Node, text string) {
@@ -144,18 +142,20 @@ func (e *projectEdit) insert(node *yaml.Node, text string) {
 	e.edits = append(e.edits, replacement{offset, 0, text})
 }
 
-func (e *projectEdit) mapping(old, next *yaml.Node) error {
+func (e *projectEdit) mapping(old, previous, next *yaml.Node) error {
+	for i := 0; i < len(old.Content); i += 2 {
+		key := old.Content[i]
+		if field(previous, key.Value) != nil && field(next, key.Value) == nil {
+			if err := e.remove(old, key, old.Content[i+1]); err != nil {
+				return err
+			}
+		}
+	}
 	for i := 0; i < len(next.Content); i += 2 {
 		key, value := next.Content[i].Value, next.Content[i+1]
 		prior := field(old, key)
 		if prior != nil {
-			if key == "path" && prior.Kind == yaml.ScalarNode && value.Kind == yaml.ScalarNode && prior.Value != value.Value {
-				if err := e.replacePath(prior, value.Value); err != nil {
-					return err
-				}
-				continue
-			}
-			if err := e.value(prior, value); err != nil {
+			if err := e.value(old, prior, field(previous, key), value); err != nil {
 				return err
 			}
 			continue
@@ -174,10 +174,38 @@ func (e *projectEdit) mapping(old, next *yaml.Node) error {
 	return nil
 }
 
-// A path may need quoting even when the previous path was plain. Replace
-// its complete scalar token so YAML punctuation stays part of the filename.
-func (e *projectEdit) replacePath(node *yaml.Node, path string) error {
+// end locates the last token of an entry without consuming the next
+// entry's indentation, separator or comment.
+func (e *projectEdit) end(node, parent *yaml.Node) (int, error) {
 	pos := e.offset(node)
+	if node.Kind == yaml.MappingNode || node.Kind == yaml.SequenceNode {
+		end := pos + 1
+		if len(node.Content) > 0 {
+			var err error
+			end, err = e.end(node.Content[len(node.Content)-1], node)
+			if err != nil {
+				return 0, err
+			}
+		}
+		if node.Style&yaml.FlowStyle != 0 {
+			close := byte('}')
+			if node.Kind == yaml.SequenceNode {
+				close = ']'
+			}
+			end = e.skipSpace(end)
+			if end < len(e.source) && e.source[end] == ',' {
+				end = e.skipSpace(end + 1)
+			}
+			if end < len(e.source) && e.source[end] == close {
+				return end + 1, nil
+			}
+			return 0, fmt.Errorf("cannot locate the end of the collection at agents.yaml line %d", node.Line)
+		}
+		return end, nil
+	}
+	if node.Kind == yaml.AliasNode {
+		return pos + 1 + len(node.Value), nil
+	}
 	source := e.source[pos:]
 	size := len(node.Value)
 	switch {
@@ -197,10 +225,85 @@ func (e *projectEdit) replacePath(node *yaml.Node, path string) error {
 			}
 			break
 		}
+	case node.Style&(yaml.LiteralStyle|yaml.FoldedStyle) != 0:
+		// Block scalar content ends before the next peer key or list item.
+		header, _, _ := strings.Cut(source, "\n")
+		end := len(header)
+		for start := end + 1; start < len(source); {
+			line, _, _ := strings.Cut(source[start:], "\n")
+			if strings.TrimSpace(line) != "" {
+				if len(line)-len(strings.TrimLeft(line, " ")) < parent.Column {
+					break
+				}
+				end = start + len(line)
+			}
+			start += len(line) + 1
+		}
+		return pos + len(strings.TrimSuffix(source[:end], "\r")), nil
 	case !strings.HasPrefix(source, node.Value):
-		return fmt.Errorf("cannot safely update the local path at agents.yaml line %d", node.Line)
+		// A plain value can wrap: its line breaks and indentation are folded.
+		const space = " \t\r\n"
+		size = 0
+		for _, word := range strings.FieldsFunc(node.Value, func(r rune) bool { return strings.ContainsRune(space, r) }) {
+			size = len(source) - len(strings.TrimLeft(source[size:], space))
+			if !strings.HasPrefix(source[size:], word) {
+				return 0, fmt.Errorf("cannot safely edit the value at agents.yaml line %d. Use a plain or quoted value and retry", node.Line)
+			}
+			size += len(word)
+		}
 	}
-	e.edits = append(e.edits, replacement{pos, size, strconv.Quote(path)})
+	return pos + size, nil
+}
+
+// skipSpace skips YAML separation between tokens, including line comments.
+func (e *projectEdit) skipSpace(pos int) int {
+	for pos < len(e.source) {
+		switch e.source[pos] {
+		case ' ', '\t', '\r', '\n':
+			pos++
+		case '#':
+			comment, _, _ := strings.Cut(e.source[pos:], "\n")
+			pos += len(comment)
+		default:
+			return pos
+		}
+	}
+	return pos
+}
+
+// A comment between an entry's dash and its first key can hold a hyphen.
+var entryDash = regexp.MustCompile(`(?m)^[ \t]*-`)
+
+func (e *projectEdit) remove(parent, first, last *yaml.Node) error {
+	start := e.offset(first)
+	end, err := e.end(last, parent)
+	if err != nil {
+		return err
+	}
+	if parent.Style&yaml.FlowStyle != 0 {
+		// A trailing comma is valid and may belong to another removal.
+		comma := e.skipSpace(end)
+		if comma < len(e.source) && e.source[comma] == ',' {
+			e.edits = append(e.edits, replacement{comma, 1, ""})
+		}
+	} else if parent.Kind == yaml.SequenceNode {
+		dashes := entryDash.FindAllStringIndex(e.source[:start], -1)
+		if len(dashes) == 0 {
+			return fmt.Errorf("cannot locate the entry at agents.yaml line %d", first.Line)
+		}
+		start = dashes[len(dashes)-1][1] - 1
+	}
+	if parent.Style&yaml.FlowStyle == 0 {
+		line := strings.LastIndexByte(e.source[:start], '\n') + 1
+		tail, _, newline := strings.Cut(e.source[end:], "\n")
+		if strings.TrimSpace(e.source[line:start]) == "" && strings.TrimSpace(tail) == "" {
+			start, end = line, end+len(tail)
+			if newline {
+				end++
+			}
+		}
+	}
+	e.edits = append(e.edits, replacement{start, end - start, ""})
 	return nil
 }
 
@@ -214,7 +317,19 @@ func itemID(n *yaml.Node) string {
 	}
 	return n.Value
 }
-func (e *projectEdit) value(old, next *yaml.Node) error {
+
+func sequenceItem(sequence *yaml.Node, id string) *yaml.Node {
+	if sequence != nil {
+		for _, item := range sequence.Content {
+			if itemID(item) == id {
+				return item
+			}
+		}
+	}
+	return nil
+}
+
+func (e *projectEdit) value(parent, old, previous, next *yaml.Node) error {
 	var a, b any
 	if err := old.Decode(&a); err != nil {
 		return err
@@ -227,56 +342,34 @@ func (e *projectEdit) value(old, next *yaml.Node) error {
 	}
 	switch {
 	case old.Kind == yaml.MappingNode && next.Kind == old.Kind:
-		return e.mapping(old, next)
+		return e.mapping(old, previous, next)
 	case old.Kind == yaml.SequenceNode && next.Kind == old.Kind:
 		var removed, added []*yaml.Node
 		for _, prior := range old.Content {
-			i := slices.IndexFunc(next.Content, func(n *yaml.Node) bool { return itemID(n) == itemID(prior) })
-			if i < 0 {
+			id := itemID(prior)
+			item := sequenceItem(next, id)
+			if item == nil {
 				removed = append(removed, prior)
 				continue
 			}
-			if err := e.value(prior, next.Content[i]); err != nil {
+			if err := e.value(old, prior, sequenceItem(previous, id), item); err != nil {
 				return err
 			}
 		}
 		for _, item := range next.Content {
-			if !slices.ContainsFunc(old.Content, func(n *yaml.Node) bool { return itemID(n) == itemID(item) }) {
+			if sequenceItem(old, itemID(item)) == nil {
 				added = append(added, item)
 			}
 		}
 		for len(removed) > 0 && len(added) > 0 {
-			if err := e.value(removed[0], added[0]); err != nil {
+			if err := e.value(old, removed[0], removed[0], added[0]); err != nil {
 				return err
 			}
 			removed, added = removed[1:], added[1:]
 		}
-		if len(removed) > 0 {
-			for _, n := range removed {
-				pos := e.offset(n)
-				end := pos + len(n.Value)
-				if n.Style&(yaml.DoubleQuotedStyle|yaml.SingleQuotedStyle) != 0 {
-					end += 2 // Agent IDs contain no characters that require escaping.
-				}
-				if n.Kind != yaml.ScalarNode || end > len(e.source) {
-					return fmt.Errorf("cannot safely remove the agent at agents.yaml line %d", n.Line)
-				}
-				start := pos
-				if old.Style&yaml.FlowStyle != 0 {
-					for end < len(e.source) && e.source[end] == ' ' {
-						end++
-					}
-					if end < len(e.source) && e.source[end] == ',' {
-						end++
-					} // A trailing comma is valid YAML and may belong to another removal.
-					e.edits = append(e.edits, replacement{start, end - start, ""})
-				} else {
-					start = strings.LastIndex(e.source[:pos], "-")
-					if start < 0 {
-						return fmt.Errorf("cannot locate agent %q in agents.yaml", n.Value)
-					}
-					e.edits = append(e.edits, replacement{start, end - start, ""})
-				}
+		for _, n := range removed {
+			if err := e.remove(old, n, n); err != nil {
+				return err
 			}
 		}
 		for _, n := range added {
@@ -296,14 +389,23 @@ func (e *projectEdit) value(old, next *yaml.Node) error {
 		return nil
 	case old.Kind == yaml.ScalarNode && next.Kind == yaml.ScalarNode:
 		pos := e.offset(old)
-		from := old.Value
-		if old.Style&(yaml.DoubleQuotedStyle|yaml.SingleQuotedStyle) != 0 {
-			pos++
+		end, err := e.end(old, parent)
+		if err != nil {
+			return err
 		}
-		if from != "" && strings.HasPrefix(e.source[pos:], from) {
-			e.edits = append(e.edits, replacement{pos, len(from), next.Value})
-			return nil
+		if old.Style&(yaml.LiteralStyle|yaml.FoldedStyle) != 0 && strings.Contains(e.source[pos:end], "#") {
+			return fmt.Errorf("cannot preserve comments at agents.yaml line %d. Change this value manually and retry", old.Line)
 		}
+		scalar := *next
+		if scalar.ShortTag() == "!!str" {
+			scalar.Style |= old.Style & (yaml.DoubleQuotedStyle | yaml.SingleQuotedStyle)
+		}
+		text, err := inlineYAML(&scalar)
+		if err != nil {
+			return err
+		}
+		e.edits = append(e.edits, replacement{pos, end - pos, text})
+		return nil
 	case old.Kind == yaml.AliasNode:
 		text, err := inlineYAML(next)
 		if err != nil {
