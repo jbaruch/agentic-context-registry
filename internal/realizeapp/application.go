@@ -190,7 +190,7 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 	if result.RolledBack {
 		message = rollbackMessage + "\n" + message
 	}
-	return cli.Result{Message: message, Value: result, PackageContents: result.PackageContents, Notices: realizationNotices(invocation, result.Notices, mode == realize.ModeApply && !result.Plan.HasChanges(), mode == realize.ModeApply && (cli.IsInit(ctx) || result.first))}, nil
+	return cli.Result{Message: message, Value: result, PackageContents: result.PackageContents, Notices: realizationNotices(invocation, result.Notices, mode == realize.ModeApply && !result.Plan.HasChanges(), mode == realize.ModeApply && result.first && !cli.IsInit(ctx))}, nil
 }
 
 // resolveThenRealize runs the dependency step, which writes agents.yaml and
@@ -293,7 +293,8 @@ func (application *Application) resolveThenRealize(ctx context.Context, invocati
 	if realized.RolledBack {
 		message = "Rolled back the interrupted transaction.\n" + message
 	}
-	result.Notices = mergeNotices(result.Notices, realizationNotices(invocation, realized.Notices, mode == realize.ModeApply && !change.Changed && !realized.Plan.HasChanges(), invocation.ChooseInstallSetup != nil || invocation.AddingInstallAgents || realized.first))
+	setup := invocation.ChooseInstallSetup != nil || invocation.AddingInstallAgents || realized.first
+	result.Notices = mergeNotices(result.Notices, realizationNotices(invocation, realized.Notices, mode == realize.ModeApply && !change.Changed && !realized.Plan.HasChanges(), setup))
 	realized.Notices = nil
 	result.PackageContents = realized.PackageContents
 	if invocation.Command != cli.CommandResume {

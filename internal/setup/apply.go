@@ -36,6 +36,9 @@ type Result struct {
 	Previous          []string   `json:"-"`
 	SharingNotice     cli.Notice `json:"-"`
 	InstructionNotice string     `json:"-"`
+
+	Project dependency.Project  `json:"-"`
+	Lock    dependency.Lockfile `json:"-"`
 }
 
 // Configured reports whether the project already has an agents.yaml. Absence,
@@ -124,6 +127,8 @@ func Initialize(ctx context.Context, root string, selection Selection, dryRun bo
 			InstructionHosts:  migration.hosts,
 			InstructionNotice: migration.notice,
 			SharingNotice:     sharingNotice,
+			Project:           project,
+			Lock:              state.Lock,
 			HasLockedPackages: len(state.Lock.Dependencies) > 0,
 			Changed:           state.UpgradeFrom != 0 || sharingNotice.Code != "" || !reflect.DeepEqual(project.Agents, agents) || project.Freshness != selection.Freshness || selection.Track && !project.TrackRealized,
 			Agents:            agents,

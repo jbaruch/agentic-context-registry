@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/jbaruch/agentic-context-registry/internal/cli"
 )
 
 // receiptProject is a journey project whose path has a space and an apostrophe,
@@ -233,9 +235,9 @@ func TestReceiptSeparatesRemovedDestinations(t *testing.T) {
 	}
 }
 
-// Grok runs no update check of its own. The run that first realizes the
-// selection says so once, in plain words; later commands keep it in JSON
-// only, and a companion that gives Grok the check silences it.
+// Grok shows no session-start result. Init, check and the run that first
+// realizes the selection each say so once with the acr outdated command;
+// other commands keep it in JSON only, and a companion does not change it.
 func TestGrokUpdateCheckNoticeOnlyAtSetup(t *testing.T) {
 	github := newJourneyGitHub(t)
 	alpha := newJourneyPackage(t, "example/alpha", "1.0.0")
@@ -246,13 +248,13 @@ func TestGrokUpdateCheckNoticeOnlyAtSetup(t *testing.T) {
 	if out, err := exec.Command("git", "-C", project.root, "init", "-q").CombinedOutput(); err != nil {
 		t.Fatalf("git init: %s: %v", out, err)
 	}
-	const line = "adapter_hook_skipped: Grok checks for package updates at session start only when Claude Code or Cursor is also selected.\n"
-	project.run(0, "init", "--agent", "codex", "--agent", "grok", "--freshness", "outdated", "--non-interactive")
-	setup := project.run(0, "install", alpha.source, "--non-interactive").stderr
-	if strings.Count(setup, line) != 1 || strings.Contains(setup, "agentic-context-registry") {
-		t.Errorf("the first realization should say once what Grok lacks:\n%s", setup)
+	line := "adapter_hook_skipped: Grok may not show package updates at session start. To check, run:\n" + cli.ProjectCommand(project.root, "acr", "outdated") + "\n"
+	for _, args := range [][]string{{"init", "--agent", "codex", "--agent", "grok", "--freshness", "outdated", "--non-interactive"}, {"install", alpha.source, "--non-interactive"}, {"check"}} {
+		if out := project.run(0, args...).stderr; strings.Count(out, line) != 1 || strings.Count(out, "adapter_hook_skipped") != 1 {
+			t.Errorf("acr %v should say once how to check:\n%s", args, out)
+		}
 	}
-	for _, args := range [][]string{{"install", beta.source, "--non-interactive"}, {"install", alpha.source, "--non-interactive"}, {"check"}, {"realize"}, {"uninstall", beta.source, "--non-interactive"}} {
+	for _, args := range [][]string{{"install", beta.source, "--non-interactive"}, {"install", alpha.source, "--non-interactive"}, {"realize"}, {"uninstall", beta.source, "--non-interactive"}} {
 		if out := project.run(0, args...).stderr; strings.Contains(out, "adapter_hook_skipped") {
 			t.Errorf("acr %v repeated the Grok notice:\n%s", args, out)
 		}
@@ -261,30 +263,86 @@ func TestGrokUpdateCheckNoticeOnlyAtSetup(t *testing.T) {
 		t.Errorf("check --json dropped the notice:\n%s", out)
 	}
 	project.run(0, "init", "--agent", "claude-code", "--agent", "grok", "--non-interactive")
-	if out := project.run(0, "realize", "--json").stdout; strings.Contains(out, "adapter_hook_skipped") {
-		t.Errorf("Grok runs Claude Code's update check, yet realize reported it missing:\n%s", out)
+	if out := project.run(0, "realize", "--json").stdout; !strings.Contains(out, `Grok skipped github:jbaruch/agentic-context-registry hook \"freshness-session-start\"`) {
+		t.Errorf("Grok ignores Claude Code's session-start output, yet realize dropped the notice:\n%s", out)
 	}
 }
 
-// Setup without packages still looks for the Git checkout, so it calls Grok
-// and Copilot hookless only outside one.
-func TestBareSetupFindsGitCheckout(t *testing.T) {
-	for _, test := range []struct{ companion, agent, name string }{
-		{"claude-code", "grok", "Grok"},
-		{"cursor", "copilot", "Copilot"},
+// The update-check advice follows the engine's one gate on install too: none
+// with freshness off or on --dry-run, once on the first real install.
+func TestInstallSaysHowToCheckUpdatesOnce(t *testing.T) {
+	github := newJourneyGitHub(t)
+	alpha := newJourneyPackage(t, "example/alpha", "1.0.0")
+	github.SeedRelease(alpha.fullName, alpha.tag, alpha.commit, alpha.archive)
+	for _, tc := range []struct {
+		name      string
+		freshness string
+		args      []string
+		want      int
+	}{
+		{"freshness none", "none", nil, 0},
+		{"dry run", "outdated", []string{"--dry-run"}, 0},
+		{"first install", "outdated", nil, 1},
 	} {
-		for _, checkout := range []bool{true, false} {
-			project := newJourneyProject(t, newJourneyGitHub(t))
-			if checkout {
-				if out, err := exec.Command("git", "-C", project.root, "init", "-q").CombinedOutput(); err != nil {
-					t.Fatalf("git init: %s: %v", out, err)
-				}
+		project := newJourneyProject(t, github)
+		if out, err := exec.Command("git", "-C", project.root, "init", "-q").CombinedOutput(); err != nil {
+			t.Fatalf("git init: %s: %v", out, err)
+		}
+		project.run(0, "init", "--agent", "claude-code", "--agent", "copilot", "--freshness", tc.freshness, "--non-interactive")
+		out := project.run(0, append([]string{"install", alpha.source, "--non-interactive"}, tc.args...)...).stderr
+		if got := strings.Count(out, "may not show package updates"); got != tc.want {
+			t.Errorf("%s: advice printed %d times, want %d:\n%s", tc.name, got, tc.want, out)
+		}
+	}
+}
+
+// A file where Antigravity's legacy skill folder or its parent would be is not
+// a legacy skill. Install must not fail on it, and must leave the owner's file alone.
+func TestInstallIgnoresFileAtLegacySkillFolder(t *testing.T) {
+	github := newJourneyGitHub(t)
+	alpha := newJourneyPackageFrom(t, "example/alpha", "1.0.0", []journeyFile{
+		{path: "agent-plugin.yaml", body: "schemaVersion: 1\nname: example/alpha\nversion: 1.0.0\nsource:\n  repository: https://github.com/example/alpha\nartifacts:\n  skills:\n    - id: review\n      path: skills/review\n"},
+		{path: "skills/review/SKILL.md", body: "---\nname: review\ndescription: Review a change.\n---\nReview it.\n"},
+	})
+	github.SeedRelease(alpha.fullName, alpha.tag, alpha.commit, alpha.archive)
+	for _, path := range []string{".agent/skills", ".agent"} {
+		t.Run(path, func(t *testing.T) {
+			project := newJourneyProject(t, github)
+			if out, err := exec.Command("git", "-C", project.root, "init", "-q").CombinedOutput(); err != nil {
+				t.Fatalf("git init: %s: %v", out, err)
 			}
-			project.run(0, "init", "--agent", test.companion, "--agent", test.agent, "--freshness", "outdated", "--non-interactive")
-			out := project.run(0, "realize").stderr
-			if strings.Contains(out, test.name+" runs no project hooks here") == checkout {
-				t.Errorf("%s, Git checkout %v:\n%s", test.name, checkout, out)
+			legacy := filepath.Join(project.root, filepath.FromSlash(path))
+			if err := os.MkdirAll(filepath.Dir(legacy), 0o755); err != nil {
+				t.Fatal(err)
 			}
+			if err := os.WriteFile(legacy, []byte("mine\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			project.run(0, "init", "--agent", "antigravity", "--agent", "claude-code", "--freshness", "none", "--non-interactive")
+			for _, args := range [][]string{{"install", alpha.source, "--dry-run", "--non-interactive"}, {"install", alpha.source, "--non-interactive"}, {"check"}} {
+				project.run(0, args...)
+			}
+			if got, err := os.ReadFile(legacy); err != nil || string(got) != "mine\n" {
+				t.Errorf("owner's file changed: %q %v", got, err)
+			}
+		})
+	}
+}
+
+// Setup without packages still looks for the Git checkout, so Copilot gets
+// the acr outdated advice only outside one.
+func TestBareSetupFindsGitCheckout(t *testing.T) {
+	for _, checkout := range []bool{true, false} {
+		project := newJourneyProject(t, newJourneyGitHub(t))
+		if checkout {
+			if out, err := exec.Command("git", "-C", project.root, "init", "-q").CombinedOutput(); err != nil {
+				t.Fatalf("git init: %s: %v", out, err)
+			}
+		}
+		project.run(0, "init", "--agent", "cursor", "--agent", "copilot", "--freshness", "outdated", "--non-interactive")
+		out := project.run(0, "realize").stderr
+		if strings.Contains(out, "Copilot may not show package updates") == checkout {
+			t.Errorf("Git checkout %v:\n%s", checkout, out)
 		}
 	}
 }
@@ -334,5 +392,20 @@ func TestBareUninstallPrintsRemovalCommands(t *testing.T) {
 	removed := runPrintedCommand(t, project, strings.TrimSuffix(strings.TrimPrefix(out, prefix), "\n"))
 	if !strings.Contains(removed, "Removed github:example/alpha@v1.0.0") {
 		t.Errorf("printed command did not remove the package:\n%s", removed)
+	}
+}
+
+// JSON consumers see Copilot's unverified session-start delivery on every
+// realization, not only the first.
+func TestRealizeJSONKeepsCopilotHookNotice(t *testing.T) {
+	project := newJourneyProject(t, newJourneyGitHub(t))
+	if out, err := exec.Command("git", "-C", project.root, "init", "-q").CombinedOutput(); err != nil {
+		t.Fatalf("git init: %s: %v", out, err)
+	}
+	project.run(0, "init", "--agent", "claude-code", "--agent", "copilot", "--freshness", "outdated", "--non-interactive")
+	for _, args := range [][]string{{"realize", "--json"}, {"realize", "--json"}, {"realize", "--dry-run", "--json"}} {
+		if out := project.run(0, args...); !strings.Contains(out.stdout+out.stderr, "Copilot skipped") {
+			t.Errorf("%q dropped Copilot's notice:\n%s\n%s", args, out.stdout, out.stderr)
+		}
 	}
 }

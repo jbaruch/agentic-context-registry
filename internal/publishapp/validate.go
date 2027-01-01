@@ -56,6 +56,17 @@ func validateAt(ctx context.Context, root string, in cli.Invocation) (cli.Result
 				failure.TextMessage = "validate package: " + gitFailure.TextMessage
 			}
 		}
+		if errors.Is(err, os.ErrNotExist) {
+			var pathErr *os.PathError
+			if errors.As(err, &pathErr) && pathErr.Path == manifest.Filename {
+				directory, err := filepath.EvalSymlinks(root)
+				if err != nil {
+					return cli.Result{}, failure
+				}
+				failure.Actionable = true
+				return cli.Result{}, failure.WithMessage("Missing package manifest. Create %s at the package root.\nRun %s", diagnostic.ShellCommand(filepath.Join(directory, manifest.Filename)), in.AuthorCommand())
+			}
+		}
 		var decode *manifest.DecodeError
 		if errors.As(err, &decode) {
 			failure.Actionable = true

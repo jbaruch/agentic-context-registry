@@ -378,7 +378,7 @@ func checkSelectionLayout(ctx context.Context, root *os.Root, project dependency
 		if err != nil {
 			return err
 		}
-		if _, _, err := configureNativeHooks(ctx, root, adapters, ids, packages); err != nil {
+		if _, _, err := configureNativeHooks(ctx, root, adapters, ids, withFreshness); err != nil {
 			return err
 		}
 		coordinator, err := adapter.NewCoordinator(compiler, adapters...)

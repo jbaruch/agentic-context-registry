@@ -27,6 +27,43 @@ func runSkillIn(t *testing.T, project string, args ...string) (string, string, i
 	return out.String(), diagnostics.String(), cmd.ProcessState.ExitCode()
 }
 
+func TestSkillProjectSwitchAdvice(t *testing.T) {
+	if os.PathSeparator == '\\' {
+		_, diag, exit := runSkillIn(t, t.TempDir(), "skill", "setup", "--project", `C:\work`)
+		if exit != 2 || !strings.Contains(diag, "acr skill show") || strings.Contains(diag, "cd ") {
+			t.Fatalf("exit %d: %s", exit, diag)
+		}
+		return
+	}
+	root := t.TempDir()
+	dir := "owner's project"
+	child := filepath.Join(root, dir, "child")
+	if err := os.MkdirAll(child, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(child, filepath.Join(root, "owner's link")); err != nil {
+		t.Fatal(err)
+	}
+	_, diag, exit := runSkillIn(t, root, "skill", "setup", "--project", "owner's link/..", "--agent", "cursor")
+	_, command, found := strings.Cut(diag, "Run ")
+	if exit != 2 || !found || !strings.Contains(diag, "switch") {
+		t.Fatalf("exit %d: %s", exit, diag)
+	}
+	_, missing, exit := runSkillIn(t, root, "skill", "setup", "--project", "owner's link/../missing")
+	if exit != 2 || !strings.Contains(missing, "usage: acr skill") || strings.Contains(missing, "cd ") {
+		t.Fatalf("missing directory: exit %d: %s", exit, missing)
+	}
+	cmd := exec.CommandContext(t.Context(), "sh", "-c", "acr() { \"$binary\" \"$@\"; }\n"+command)
+	cmd.Dir = t.TempDir()
+	cmd.Env = append(cmd.Environ(), "binary="+journeyBuiltBinary(t))
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%s: %v %s", command, err, out)
+	}
+	if _, err := os.Stat(filepath.Join(root, dir, ".cursor/skills/acr/SKILL.md")); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestBundledSkillLifecycle(t *testing.T) {
 	if os.PathSeparator != '/' {
 		t.Skip("skill lifecycle is available on Unix")

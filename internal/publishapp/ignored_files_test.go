@@ -68,7 +68,7 @@ func TestPublishRefusesArchivesAntigravityCannotLoad(t *testing.T) {
 		{"invalid name", skillPath, "---\nname: []\ndescription: Runs the worker.\n---\n", "set name"},
 		{"missing description", skillPath, "---\nname: worker\n---\n", "set description"},
 		{"invalid description", skillPath, "---\nname: worker\ndescription: '  '\n---\n", "set description"},
-		{"oversized rendered root", "guidance.md", strings.Repeat("x", 23999) + "\n", "limit 24000 bytes"},
+		{"oversized rendered root", "guidance.md", strings.Repeat("x", 23999) + "\n", "Antigravity reads 24,000 bytes"},
 		{"native include", "guidance.md", "See @[guide](guide.md).\n", "@[label](path)"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

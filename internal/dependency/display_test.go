@@ -358,7 +358,7 @@ func TestUnlockedDescriptions(t *testing.T) {
 	} {
 		row := DependencyStatus{Declaration: Declaration{Source: tc.source, Requested: tc.request}}
 		got := projectNextSteps("-demo", State{Project: Project{Dependencies: []Declaration{row.Declaration}}}).message()
-		if !strings.Contains(got, tc.want) || !strings.Contains(got, "--project=-demo") {
+		if !strings.Contains(got, tc.want) || strings.Count(got, "not locked") != 1 || !strings.Contains(got, "--project=-demo") {
 			t.Errorf("%s: %s", tc.source, got)
 		}
 	}
@@ -471,7 +471,7 @@ func TestChangedLocalSuppressesSiblingCommands(t *testing.T) {
 		}
 		plain := strings.TrimSpace(out.String())
 		lines := strings.Split(plain, "\n")
-		if len(lines) < 4 || !strings.Contains(plain, heldSource+" ") || !strings.HasPrefix(lines[0], "github:owner/local: local files changed") || !strings.Contains(lines[1], "also updates packages tracking latest. To repair, run "+cli.ProjectCommand(root, "acr", "install")) {
+		if len(lines) < 4 || !strings.Contains(plain, heldSource+" ") || !strings.HasPrefix(lines[0], "github:owner/local: local files changed") || !strings.Contains(plain, "\nTo repair, run "+cli.ProjectCommand(root, "acr", "install")+"\nThis also updates packages tracking latest.") {
 			t.Fatal(plain)
 		}
 		out.Reset()
@@ -489,7 +489,7 @@ func TestChangedLocalSuppressesSiblingCommands(t *testing.T) {
 				t.Fatal(out.String())
 			}
 		}
-		if len(envelope.Result.Notices) == 0 || envelope.Result.Notices[0].Message != strings.Join(lines[:2], "\n") {
+		if len(envelope.Result.Notices) == 0 || envelope.Result.Notices[0].Message != strings.Join(lines[:3], "\n") {
 			t.Fatal(out.String())
 		}
 	}
@@ -640,7 +640,9 @@ func TestListRepair(t *testing.T) {
 					if d.Requested == RequestedLocal && len(state.Lock.Dependencies) != 0 {
 						row += "1.0.0 from "
 					}
-					if !strings.Contains(report, "\n"+row) {
+					// The advice alone names an unlocked package.
+					listed := d.Requested == RequestedLocal || len(state.Lock.Dependencies) != 0
+					if strings.Contains(report, "\n"+row) != listed {
 						t.Fatal(report)
 					}
 				}

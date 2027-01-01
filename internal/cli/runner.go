@@ -207,7 +207,7 @@ func (r *Runner) runHelp(args []string) int {
 		return r.renderText(rootHelp())
 	}
 	if len(args) == 2 && acceptsSubcommand(commandSpecs[Command(args[0])], args[1]) {
-		return r.renderText(helpFor(Command(args[0])))
+		return r.renderText(helpFor(Command(args[0]), args[1]))
 	}
 	if len(args) != 1 {
 		return r.renderError("", wantsJSON(args), usageError("usage: acr help [COMMAND] [SUBCOMMAND]"))
@@ -432,6 +432,8 @@ func wantsJSON(args []string) bool {
 	return false
 }
 
+const installPreview = "acr install jbaruch/coding-policy --dry-run"
+
 func rootHelp() string {
 	var builder strings.Builder
 	builder.WriteString("acr is the Agentic Context Registry CLI.\n\n")
@@ -450,6 +452,7 @@ func rootHelp() string {
 		spec := commandSpecs[command]
 		fmt.Fprintf(&builder, "  %-19s %s\n", command, spec.summary)
 	}
+	builder.WriteString("\nExample:\n  " + installPreview + "\n")
 	builder.WriteString("\nAbout acr:\n")
 	for _, meta := range metaCommandOrder {
 		fmt.Fprintf(&builder, "  %-19s %s\n", meta.name, meta.summary)

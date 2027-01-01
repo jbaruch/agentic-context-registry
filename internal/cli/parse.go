@@ -3,7 +3,9 @@ package cli
 import (
 	"cmp"
 	"fmt"
+	"os"
 	"path"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"sort"
@@ -11,6 +13,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/packageref"
 )
 
@@ -257,6 +260,40 @@ type parsedFlags struct {
 	evalRepeats       int
 }
 
+// Keep the caller's spelling unless lexical cleaning would select another
+// directory. A local package path can depend on the project's symlink alias.
+func selectedProject(value string) string {
+	if filepath.Separator != '/' || !strings.Contains("/"+value+"/", "/../") {
+		return value
+	}
+	raw := value
+	if !filepath.IsAbs(raw) {
+		cwd, err := os.Getwd()
+		if err != nil {
+			return value
+		}
+		raw = cwd + "/" + raw
+	}
+	dir := strings.TrimRight(raw, "/")
+	info, err := os.Stat(dir)
+	for os.IsNotExist(err) {
+		parent, name := filepath.Split(dir)
+		if name == ".." || parent == "" {
+			return raw // Opening this fails. Cleaning it could name another project.
+		}
+		dir = strings.TrimRight(parent, "/")
+		info, err = os.Stat(dir)
+	}
+	if err == nil && info.IsDir() {
+		if clean, err := os.Stat(filepath.Clean(dir)); err != nil || !os.SameFile(info, clean) {
+			if physical, err := filepath.EvalSymlinks(dir); err == nil {
+				return physical + raw[len(dir):]
+			}
+		}
+	}
+	return value
+}
+
 func parseInvocation(command Command, args []string, capture ...*commandLine) (Invocation, bool, error) {
 	spec := commandSpecs[command]
 	flags, positionals, err := parseFlags(spec, args)
@@ -313,6 +350,26 @@ func parseInvocation(command Command, args []string, capture ...*commandLine) (I
 	switch command {
 	case CommandSkill:
 		invocation.Subcommand = positionals[0]
+		if invocation.Subcommand == "setup" && flags.skillProject && len(positionals) == 2 {
+			if os.PathSeparator == '\\' {
+				return Invocation{}, false, usageError("Run acr skill show to read the bundled skill. For setup, use --project from an existing project directory on macOS or Linux")
+			}
+			// Shell cd processes ".." logically, so give it an existing physical directory.
+			// Abs would clean the path; selectedProject already returns an absolute, uncleaned one when ".." matters.
+			dir, err := selectedProject(positionals[1]), error(nil)
+			if !filepath.IsAbs(dir) {
+				dir, err = filepath.Abs(dir)
+			}
+			if err == nil && positionals[1] != "" {
+				if dir, err := filepath.EvalSymlinks(dir); err == nil {
+					words := []string{"acr", "skill", "setup", "--project"}
+					for _, option := range flags.options {
+						words = append(words, option...)
+					}
+					return Invocation{}, false, usageError("--project is a switch that uses the current directory.\nRun %s && %s", diagnostic.ShellCommand("cd", dir), diagnostic.ShellCommand(words...))
+				}
+			}
+		}
 		show := invocation.Subcommand == "show"
 		if len(positionals) == 2 && (!show || positionals[1] != "reference") ||
 			show && (flags.skillProject || len(flags.agents) != 0 || flags.output == OutputJSON) ||
@@ -582,6 +639,10 @@ func parseFlags(spec commandSpec, args []string) (parsedFlags, []string, error) 
 			}
 			index = next
 			flags.projectDirectory = value
+			// Review, lint and eval clean ".." before following symlinks.
+			if spec.command != CommandReview && spec.command != CommandLint && spec.command != CommandEval {
+				flags.projectDirectory = selectedProject(value)
+			}
 		case "--root", "--max-lines", "--runner", "--model", "--skill", "--repeats":
 			if !(spec.command == CommandEval && (name == "--skill" || name == "--repeats" || name == "--runner") ||
 				spec.command == CommandReview && (name == "--runner" || name == "--model") ||
@@ -832,6 +893,7 @@ func parseFlags(spec commandSpec, args []string) (parsedFlags, []string, error) 
 				} else {
 					flags.replaceEdited = true
 				}
+				flags.options = append(flags.options, args[start:index+1])
 				continue
 			}
 			return parsedFlags{}, nil, usageError("unknown flag %q for %s\nrun 'acr %s --help' for supported options", name, spec.command, spec.command)
@@ -1024,7 +1086,7 @@ func helpFor(command Command, operands ...string) string {
 	}
 	builder.WriteString("  -h, --help          Show command help\n")
 	if command == CommandInstall {
-		builder.WriteString("\nExample:\n  acr install jbaruch/coding-policy --dry-run\n")
+		builder.WriteString("\nExample:\n  " + installPreview + "\n")
 	}
 	if command == CommandReview {
 		builder.WriteString("\nEach score has a reason. The review lists ambiguities (conflicting instructions)\n")

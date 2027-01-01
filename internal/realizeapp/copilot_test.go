@@ -3,6 +3,7 @@
 package realizeapp
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"os/exec"
@@ -10,6 +11,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/adapter/copilot"
@@ -543,4 +545,245 @@ func TestCopilotSkillOnlyIgnoresInstructionSymlink(t *testing.T) {
 	}
 	realizeGrokSubset(t, app, root)
 	readProjectFile(t, root, ".github/skills/acr__example__all-agents__guide/SKILL.md")
+}
+
+func TestFreshnessJSONNamesSkippedHooks(t *testing.T) {
+	t.Setenv("ACR_STATE_HOME", t.TempDir())
+	root := t.TempDir()
+	writeFixture(t, filepath.Join(root, "agents.yaml"), []byte("schemaVersion: 13\nagents: [grok, copilot]\nfreshness: outdated\n"), 0600)
+	writeFixture(t, filepath.Join(root, dependency.LockFilename), []byte("schemaVersion: 2\n"), 0644)
+	app := NewApplication(noRemote{})
+	if _, diag, code := runCLI(t, app, "realize", "--project", root); code != 0 {
+		t.Fatal(diag)
+	}
+	out, diag, code := runCLI(t, app, "check", "--project", root, "--json")
+	if code != 0 {
+		t.Fatal(diag)
+	}
+	var agents []string
+	for _, n := range grokNotices(t, out) {
+		if n.Code == adapter.CodeHookSkipped {
+			if !strings.Contains(n.Message, `github:jbaruch/agentic-context-registry hook "freshness-session-start"`) {
+				t.Fatal(n)
+			}
+			agents = append(agents, strings.Fields(n.Message)[0])
+		}
+	}
+	if strings.Join(agents, ",") != "Copilot,Grok" {
+		t.Fatal(agents)
+	}
+}
+
+func TestCopilotRetiresGeneratedHooksWithPersonalHandler(t *testing.T) {
+	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
+		t.Skip("Copilot native hooks require Linux or macOS")
+	}
+	const personal = `{"type": "command", "bash":"echo personal"}`
+	for _, action := range []string{"none", "deselect", "uninstall", "edited"} {
+		t.Run(action, func(t *testing.T) {
+			root := t.TempDir()
+			app := NewApplication(noRemote{})
+			if action == "uninstall" {
+				root, app = copilotHookFixture(t, []string{"copilot"})
+			} else {
+				writeFixture(t, filepath.Join(root, "agents.yaml"), []byte("schemaVersion: 13\nagents: [copilot]\nfreshness: outdated\n"), 0600)
+				writeFixture(t, filepath.Join(root, dependency.LockFilename), []byte("schemaVersion: 2\n"), 0644)
+			}
+			initRepository(t, root)
+			realizeGrokSubset(t, app, root)
+			path := filepath.Join(root, copilot.HooksConfig)
+			var installed struct{ Hooks map[string][]json.RawMessage }
+			data := readProjectFile(t, root, copilot.HooksConfig)
+			if err := json.Unmarshal(data, &installed); err != nil {
+				t.Fatal(err)
+			}
+			start := installed.Hooks["sessionStart"]
+			if len(start) != 1 {
+				t.Fatalf("want one managed handler, got %s", data)
+			}
+			data = bytes.Replace(data, start[0], []byte(string(start[0])+","+personal), 1)
+			if action == "edited" {
+				data = bytes.Replace(data, start[0], []byte(`{"type":"command","bash":"echo edited"}`), 1)
+			}
+			writeFixture(t, path, data, 0644)
+			state, err := dependency.LoadState(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			args := []string{"realize", "--project", root}
+			switch action {
+			case "deselect":
+				state.Project.Agents = []string{"codex"}
+			case "uninstall":
+				args = []string{"uninstall", state.Project.Dependencies[0].Source, "--project", root}
+			default:
+				state.Project.Freshness = "none"
+			}
+			if err := dependency.WriteState(root, state); err != nil {
+				t.Fatal(err)
+			}
+			_, diag, code := runCLI(t, app, args...)
+			got := readProjectFile(t, root, copilot.HooksConfig)
+			if action == "edited" {
+				if code != cli.ExitConflict || !bytes.Equal(got, data) {
+					t.Fatalf("edited hook: exit %d %s, file %s", code, diag, got)
+				}
+				return
+			}
+			if code != cli.ExitSuccess {
+				t.Fatalf("exit %d: %s", code, diag)
+			}
+			var config struct {
+				Version int
+				Hooks   map[string][]json.RawMessage
+			}
+			if err := json.Unmarshal(got, &config); err != nil {
+				t.Fatal(err)
+			}
+			if hooks := config.Hooks["sessionStart"]; config.Version != 1 || len(hooks) != 1 || string(hooks[0]) != personal {
+				t.Fatalf("want only personal handler with version 1, got %s", got)
+			}
+		})
+	}
+}
+
+func TestCopilotFreshnessSessions(t *testing.T) {
+	root := t.TempDir()
+	initRepository(t, root)
+	state := t.TempDir()
+	t.Setenv("ACR_STATE_HOME", state)
+	app := NewApplication(noRemote{})
+	configure := func(agents string) {
+		writeFixture(t, filepath.Join(root, "agents.yaml"), []byte("schemaVersion: 13\nagents: ["+agents+"]\nfreshness: outdated\n"), 0600)
+		if _, diag, code := runCLI(t, app, "realize", "--project", root); code != 0 {
+			t.Fatal(diag)
+		}
+	}
+	writeFixture(t, filepath.Join(root, dependency.LockFilename), []byte("schemaVersion: 2\n"), 0644)
+	configure("copilot")
+	var config struct {
+		Hooks struct{ SessionStart []struct{ Bash string } }
+	}
+	if err := json.Unmarshal(readProjectFile(t, root, copilot.HooksConfig), &config); err != nil {
+		t.Fatal(err)
+	}
+	if len(config.Hooks.SessionStart) != 1 {
+		t.Fatal(config)
+	}
+	bin := filepath.Join(t.TempDir(), "acr")
+	writeFixture(t, bin, []byte(`#!/bin/bash
+set -euo pipefail
+[[ $# == 6 && $1 == freshness && $2 == run && $3 == --project && $4 -ef "$PWD" && $5 == --policy && $6 == outdated ]]
+if [[ "$RESULT" == late ]]; then
+  while [[ ! -f "$ACR_STATE_HOME/release" ]]; do sleep 0.05; done
+fi
+echo "$RESULT"
+`), 0755)
+	session := func(result string) string {
+		cmd := exec.CommandContext(t.Context(), "/bin/bash", "-c", config.Hooks.SessionStart[0].Bash)
+		cmd.Dir = root
+		cmd.Env = append(os.Environ(), "ACR_BIN="+bin, "RESULT="+result, "GROK_HOOK_EVENT=session_start")
+		payload, err := json.Marshal(map[string]any{"sessionId": "session", "cwd": root, "source": "startup", "timestamp": 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		cmd.Stdin = bytes.NewReader(payload)
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var reply struct{ AdditionalContext string }
+		if err := json.Unmarshal(out, &reply); err != nil {
+			t.Fatalf("%v %q", err, out)
+		}
+		return reply.AdditionalContext
+	}
+	if got := session("first"); !strings.HasSuffix(got, "\nfirst") {
+		t.Fatal(got)
+	}
+	if got := session("late"); got != "" {
+		t.Fatal(got)
+	}
+	writeFixture(t, filepath.Join(state, "release"), nil, 0600)
+	for deadline := time.Now().Add(10 * time.Second); ; {
+		matches, err := filepath.Glob(filepath.Join(state, "freshness", "delivery-v4", "*", "notice"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(matches) == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("late check never finished")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if got := session(""); !strings.Contains(got, "earlier session") || !strings.HasSuffix(got, "\nlate") {
+		t.Fatal(got)
+	}
+	if _, diag, code := runCLI(t, app, "realize", "--project", root, "--agent", "claude-code"); code != cli.ExitUsage || !strings.Contains(diag, "--agent copilot") {
+		t.Fatalf("retained native binding: %d %s", code, diag)
+	}
+	configure("claude-code, copilot")
+	assertCopilotAbsent(t, root, copilot.HooksConfig)
+	hooks := ownedClaudeHooks(t, readProjectFile(t, root, ".claude/settings.json"))
+	if len(hooks) != 1 || !strings.Contains(hooks[0].Command, "freshness-session-start") {
+		t.Fatal(hooks)
+	}
+	cmd := exec.CommandContext(t.Context(), "/bin/bash", "-c", hooks[0].Command)
+	cmd.Dir = root
+	cmd.Env = append(os.Environ(), "CLAUDE_PROJECT_DIR="+root, "COPILOT_PROJECT_DIR="+root, "ACR_BIN="+bin, "RESULT=imported", "GROK_HOOK_EVENT=session_start", "GROK_SESSION_ID=outer")
+	cmd.Stdin = strings.NewReader(`{"hook_event_name":"SessionStart","session_id":"import","source":"startup"}`)
+	out, err := cmd.Output()
+	var reply struct {
+		HookSpecificOutput struct{ AdditionalContext string }
+	}
+	if err != nil || json.Unmarshal(out, &reply) != nil || !strings.HasSuffix(reply.HookSpecificOutput.AdditionalContext, "\nimported") {
+		t.Fatalf("imported binding: %v %s", err, out)
+	}
+}
+
+func TestCopilotFreshnessMissingLockPreservesHookFile(t *testing.T) {
+	root := t.TempDir()
+	initRepository(t, root)
+	t.Setenv("ACR_STATE_HOME", t.TempDir())
+	app := NewApplication(noRemote{})
+	writeFixture(t, filepath.Join(root, "agents.yaml"), []byte("schemaVersion: 13\nagents: [copilot]\nfreshness: outdated\n"), 0600)
+	writeFixture(t, filepath.Join(root, dependency.LockFilename), []byte("schemaVersion: 2\n"), 0644)
+	realizeProject(t, app, root)
+	if err := os.Remove(filepath.Join(root, dependency.LockFilename)); err != nil {
+		t.Fatal(err)
+	}
+	original := readProjectFile(t, root, copilot.HooksConfig)
+	edited := bytes.Replace(original, []byte("set -euo pipefail"), []byte("echo local edit"), 1)
+	path := filepath.Join(root, copilot.HooksConfig)
+	writeFixture(t, path, edited, 0644)
+	// Install rebuilds the lock before realization refuses, and says so.
+	if _, diag, code := runCLI(t, app, "install", "--project", root); code != cli.ExitConflict || !strings.Contains(diag, copilot.HooksConfig) ||
+		!strings.Contains(diag, dependency.LockFilename+" were written") {
+		t.Fatalf("managed command edit: exit %d: %s", code, diag)
+	}
+	requireExists(t, root, true, dependency.LockFilename)
+	if !bytes.Equal(edited, readFile(t, path)) {
+		t.Fatal("refusal rewrote the edited hook")
+	}
+
+	// A JSON editor can also reindent the managed command and spell & literally
+	// while registering a personal handler.
+	personal := bytes.Replace(original, []byte(`"sessionStart":[`), []byte(`"sessionStart":[{"type":"command","bash":"echo personal"},`), 1)
+	var formatted bytes.Buffer
+	if err := json.Indent(&formatted, bytes.ReplaceAll(personal, []byte(`\u0026`), []byte("&")), "", "  "); err != nil {
+		t.Fatal(err)
+	}
+	writeFixture(t, path, formatted.Bytes(), 0644)
+	if err := os.Remove(filepath.Join(root, dependency.LockFilename)); err != nil {
+		t.Fatal(err)
+	}
+	if _, diag, code := runCLI(t, app, "install", "--project", root); code != 0 {
+		t.Fatal(diag)
+	}
+	requireExists(t, root, true, dependency.LockFilename)
+	if !bytes.Equal(formatted.Bytes(), readFile(t, path)) {
+		t.Fatal("lock recovery rewrote the shared hook file")
+	}
 }

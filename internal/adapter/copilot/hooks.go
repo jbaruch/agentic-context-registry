@@ -50,7 +50,7 @@ func (candidate Adapter) renderHooks(packages []adapter.Package) ([]adapter.Outp
 	for _, pkg := range adapter.SortedPackages(packages) {
 		for _, hook := range adapter.SortedHooks(pkg.Manifest.Artifacts.Hooks) {
 			event := nativeEvents[hook.Event]
-			if event == "" || adapter.IsBuiltinFreshnessHook(pkg.Source, hook.ID, hook.Path) {
+			if event == "" {
 				continue
 			}
 			name, err := adapter.NativeArtifactName(pkg.Source, hook.ID)

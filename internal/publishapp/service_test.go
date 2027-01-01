@@ -711,3 +711,32 @@ func (service *Service) Publish(ctx context.Context, root string, dryRun bool) (
 	in := cli.Invocation{Command: cli.CommandPublish, PublicationPath: root, DryRun: dryRun}
 	return service.publish(ctx, root, in)
 }
+
+type recordingPreparer struct{ root *string }
+
+func (fake recordingPreparer) Prepare(_ context.Context, root string) (publish.Prepared, error) {
+	*fake.root = root
+	return publish.Prepared{}, errors.New("stop")
+}
+
+func TestPublishReadsTheDirectoryValidateReads(t *testing.T) {
+	root := t.TempDir()
+	child := filepath.Join(root, "other", "child")
+	if err := os.MkdirAll(child, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(child, filepath.Join(root, "via")); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(root)
+	for _, project := range []string{".", root} {
+		var got string
+		application := newApplication(NewService(recordingPreparer{&got}, nil), cli.UnavailableApplication{})
+		_, _ = application.Execute(t.Context(), cli.Invocation{Command: cli.CommandPublish, ProjectDirectory: project, PublicationPath: "via/.."})
+		physical, err := filepath.EvalSymlinks(got)
+		want, _ := filepath.EvalSymlinks(filepath.Join(root, "other"))
+		if err != nil || physical != want {
+			t.Errorf("project %q: publish read %q (%s), validate reads %s", project, got, physical, want)
+		}
+	}
+}

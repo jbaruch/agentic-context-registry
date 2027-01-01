@@ -88,7 +88,7 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 				lockOnly = &first.pkg
 			}
 		}
-		result.Notices = append(result.Notices, application.unselectedNotices(ctx, invocation.ProjectDirectory, invocation.Output, contents, lockOnly, application.interactive(invocation), readsPackages(invocation.Command))...)
+		result.Notices = append(result.Notices, application.unselectedNotices(ctx, invocation.ProjectDirectory, invocation.Output, contents, lockOnly, application.interactive(invocation), invocation.Command == cli.CommandCheck, readsPackages(invocation.Command))...)
 	}
 	return result, err
 }

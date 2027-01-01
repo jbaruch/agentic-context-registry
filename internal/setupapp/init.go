@@ -32,6 +32,10 @@ func (application *Application) initialize(ctx context.Context, invocation cli.I
 	if err != nil {
 		return cli.Result{}, setupError(err)
 	}
+	notices, err := realizeapp.InitFreshnessNotices(ctx, invocation, selection.Agents, freshness.Policy(selection.Freshness))
+	if err != nil {
+		return cli.Result{}, setupError(err)
+	}
 	checkCtx := cli.WithSetupPolicy(ctx, cli.CommandInit, selection.Freshness)
 	result, err := setup.Initialize(checkCtx, invocation.ProjectDirectory, selection, invocation.DryRun, application.check)
 	if err != nil {
@@ -47,7 +51,10 @@ func (application *Application) initialize(ctx context.Context, invocation cli.I
 	if result.SharingNotice.Code != "" {
 		response.Notices = append(response.Notices, result.SharingNotice)
 	}
-	if selection.Expected == nil || invocation.DryRun || len(result.InstructionHosts) != 0 || !result.Changed && !result.HasLockedPackages {
+	response.Notices = append(response.Notices, notices...)
+	// Realization would refuse packages that still need their grants or a lock.
+	if selection.Expected == nil || invocation.DryRun || len(result.InstructionHosts) != 0 || !result.Changed && !result.HasLockedPackages ||
+		installFirst(result, cli.RecoveryProject(ctx, invocation.ProjectDirectory)) {
 		return response, nil
 	}
 	command := map[bool]cli.Command{true: cli.CommandRealize, false: cli.CommandCheck}[result.Changed]
@@ -130,7 +137,7 @@ func (application *Application) chooseAgents(ctx context.Context, invocation cli
 			return nil, err
 		}
 		if answer.Cancelled {
-			return nil, cancelledSetup()
+			return nil, cancelledSetup(invocation.ProjectDirectory)
 		}
 		selected = answer.Values
 	}
@@ -346,7 +353,7 @@ func withheldNotice(held setup.Withheld, selected []string, layout setup.Layout,
 	if remaining := layout.Conflicts(wanted); len(remaining) != 0 {
 		return cli.Notice{Code: "detected_agent_not_selected", Message: message + " No 'acr init --agent' command is suggested, because " + refusedSelection(remaining, found.reason)}
 	}
-	remedy := fmt.Sprintf(" To select it, run '%s'", cli.AgentProjectCommand(projectDirectory, wanted, "init"))
+	remedy := " To select it"
 	if len(dropped) != 0 {
 		names := make([]string, len(dropped))
 		for index, other := range dropped {
@@ -354,7 +361,7 @@ func withheldNotice(held setup.Withheld, selected []string, layout setup.Layout,
 		}
 		remedy += ", which leaves out " + strings.Join(names, " and ")
 	}
-	return cli.Notice{Code: "detected_agent_not_selected", Message: message + remedy + "."}
+	return cli.Notice{Code: "detected_agent_not_selected", Message: message + remedy + ", run:\n" + cli.AgentProjectCommand(projectDirectory, wanted, "init")}
 }
 
 // refusedSelection ends the sentence of a notice that prints no acr init
@@ -426,7 +433,7 @@ func refusalConflict(refused *adapter.UnsupportedError) adapter.SelectionConflic
 }
 
 // unselectedNotices skips the advisory when project settings cannot be read.
-func (application *Application) unselectedNotices(ctx context.Context, projectDirectory string, output cli.OutputFormat, contents *cli.PackageContents, pkg *dependency.SetupPackage, interactive, readsPackages bool) (notices []cli.Notice) {
+func (application *Application) unselectedNotices(ctx context.Context, projectDirectory string, output cli.OutputFormat, contents *cli.PackageContents, pkg *dependency.SetupPackage, interactive, check, readsPackages bool) (notices []cli.Notice) {
 	configured, err := setup.Configured(projectDirectory)
 	if err != nil || !configured {
 		return nil
@@ -447,8 +454,9 @@ func (application *Application) unselectedNotices(ctx context.Context, projectDi
 	omitted = setup.Union(omitted)
 	root := cli.RecoveryProject(ctx, projectDirectory)
 	line := "Also installed here: " + strings.Join(omitted, ", ") + "."
-	if interactive {
-		return []cli.Notice{{Code: "installed_agent_not_selected", Message: line + " To choose agents, run " + cli.ProjectCommand(root, "acr", "init") + "."}}
+	choose := " To choose agents, run " + cli.ProjectCommand(root, "acr", "init") + "."
+	if interactive && !check {
+		return []cli.Notice{{Code: "installed_agent_not_selected", Message: line + choose}}
 	}
 	if !readsPackages {
 		// Only the packages can say whether an agent fits, so offer no command that may fail.
@@ -486,6 +494,18 @@ func (application *Application) unselectedNotices(ctx context.Context, projectDi
 	}
 	addCommand := cli.ProjectCommand(root, append(initArgs, "--non-interactive")...)
 	realizeCommand := cli.ProjectCommand(root, realizeArgs...)
+	if interactive && len(withheld) == 0 {
+		return []cli.Notice{{Code: "installed_agent_not_selected", Message: line + choose}}
+	}
+	if interactive {
+		// An interactive check names why each agent is not added, as JSON does.
+		lines := []string{line}
+		for _, entry := range withheld {
+			lines = append(lines, entry.Agent+": "+strings.TrimSuffix(explain(entry.Conflict).reason, ".")+".")
+		}
+		lines = append(lines, strings.TrimPrefix(choose, " "))
+		return []cli.Notice{{Code: "installed_agent_not_selected", Message: strings.Join(lines, "\n")}}
+	}
 	if output != cli.OutputJSON {
 		switch {
 		case len(missing) == 0 && len(conflicts) == 0 && len(withheld) != 0:
@@ -556,7 +576,7 @@ func (application *Application) chooseFreshness(ctx context.Context, invocation 
 		return "", err
 	}
 	if answer.Cancelled || len(answer.Values) != 1 {
-		return "", cancelledSetup()
+		return "", cancelledSetup(invocation.ProjectDirectory)
 	}
 	return freshness.Policy(answer.Values[0]), nil
 }
@@ -670,8 +690,8 @@ func supportedAgents(values []string) ([]string, error) {
 // cancelledSetup refuses a setup question the operator declined or a stream
 // that ended before the answer arrived. Nothing is written, and the refusal
 // names the flags that answer the same questions without a terminal.
-func cancelledSetup() error {
-	return cli.Error{ExitCode: cli.ExitUsage, Code: "setup_cancelled", Actionable: true}.WithMessage("setup cancelled. Nothing was written. For unattended setup, pass --agent and --freshness.")
+func cancelledSetup(projectDirectory string) error {
+	return cli.Error{ExitCode: cli.ExitUsage, Code: "setup_cancelled", Actionable: true}.WithMessage("setup cancelled. Nothing was written. For unattended setup, pass --agent and --freshness. To answer the questions, run:\n%s", cli.ProjectCommand(projectDirectory, "acr", "init"))
 }
 
 // refuseEmptySelection rejects a selection of nothing in every mode: an
@@ -708,7 +728,30 @@ func replacedAgents(result setup.Result, dryRun bool) string {
 	return fmt.Sprintf("%s %s with %s. Name every agent to keep.\n", verb, strings.Join(result.Previous, ", "), selectionText(result.Agents))
 }
 
+func installFirst(result setup.Result, projectDirectory string) bool {
+	commands, _ := declaredInstall(result, projectDirectory)
+	return commands != nil
+}
+
+// declaredInstall lists the local grants, Tessl pins and the install that
+// declared packages need before realization can load them, or nil when realize
+// can. unpinned reports a Tessl pin that restoring the lock would also provide.
+func declaredInstall(result setup.Result, projectDirectory string) (commands []string, unpinned bool) {
+	if len(result.Project.Dependencies) == 0 {
+		return nil, false
+	}
+	state := dependency.State{Project: result.Project, Lock: result.Lock}
+	state.Project.Freshness = result.Freshness
+	pins := state.PinCommands(projectDirectory)
+	commands = result.Project.SchemaUpgradeCommands(projectDirectory)
+	if result.HasLockedPackages && len(commands) == 1 && len(pins) == 0 {
+		return nil, false
+	}
+	return append(commands[:len(commands)-1], append(pins, commands[len(commands)-1])...), len(pins) != 0
+}
+
 func initMessage(ctx context.Context, result setup.Result, dryRun bool, projectDirectory string) string {
+	projectDirectory = cli.RecoveryProject(ctx, projectDirectory)
 	if len(result.InstructionHosts) != 0 {
 		return instructionMigrationMessage(result, dryRun, projectDirectory)
 	}
@@ -719,8 +762,13 @@ func initMessage(ctx context.Context, result setup.Result, dryRun bool, projectD
 		return fmt.Sprintf("Freshness is %s in agents.yaml. No agents are selected.", result.Freshness)
 	}
 	selection := strings.Join(result.Agents, ", ")
-	followup := "To add a package, run " + cli.RecoveryCommand(ctx, cli.CommandInstall, nil) + " SOURCE"
-	if result.HasLockedPackages {
+	followup := "To preview a package, replace OWNER/REPO with its GitHub repository:\n" + cli.ProjectCommand(projectDirectory, "acr", "install", "OWNER/REPO", "--dry-run")
+	if commands, unpinned := declaredInstall(result, projectDirectory); commands != nil {
+		followup = "To install the declared packages, run:\n" + strings.Join(commands, "\n")
+		if unpinned {
+			followup = "To install the declared packages, restore the reviewed lock or run:\n" + strings.Join(commands, "\n")
+		}
+	} else if result.HasLockedPackages {
 		followup = "To load the locked plugins, run " + cli.RecoveryCommand(ctx, cli.CommandRealize, nil)
 	}
 	if len(result.Agents) > 1 {

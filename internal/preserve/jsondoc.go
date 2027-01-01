@@ -139,6 +139,12 @@ func (document *jsonDocument) apply(desired []adapter.ConfigEntry, previous map[
 		entry, keep := desiredByOwner[owner]
 		member := location.formatData.(*jsonMember)
 		if !keep {
+			// Copilot and Cursor still need the schema version for personal hooks
+			// after the last managed handler leaves the document.
+			if len(desired) == 0 && member.parent == document.root && member.key == "version" &&
+				nonEmptyFragments(document.unmanagedFragments(nil, false)) {
+				continue
+			}
 			markJSONRemoval(removed, member)
 			continue
 		}
@@ -146,7 +152,7 @@ func (document *jsonDocument) apply(desired []adapter.ConfigEntry, previous map[
 		currentIdentity := adapter.CanonicalEntryKey(location.container, location.kind, location.key)
 		sameLocation := identity == currentIdentity || (entry.Kind == adapter.ConfigElement && location.kind == adapter.ConfigElement && sameContainer(entry.Container, location.container))
 		if sameLocation {
-			if keepForeignLayout(location, entry.EncodedValue) {
+			if keepForeignLayout(location, entry) {
 				rawByIdentity[identity] = entry.EncodedValue
 				delete(desiredByOwner, owner)
 				continue
@@ -723,15 +729,17 @@ func renderJSONHook(location *configLocation) []byte {
 }
 
 // keepForeignLayout reports whether raw is ACR's value in another tool's
-// layout or key order. Literal <, > and & restore ACR's Go-escaped spelling.
-func keepForeignLayout(location *configLocation, written []byte) bool {
+// layout or key order.
+func keepForeignLayout(location *configLocation, entry adapter.ConfigEntry) bool {
+	written := entry.EncodedValue
 	compact, _ := compactJSON(adapter.ConfigJSON, location.raw)
 	if bytes.Equal(compact, written) {
 		return true
 	}
 	escaped, _ := canonicalJSON(adapter.ConfigJSON, location.raw)
 	if bytes.Equal(escaped, written) {
-		return false
+		// Copilot hook recovery retains the user's JSON spelling of shell operators.
+		return entry.AdapterID == "copilot"
 	}
 	return bytes.Equal(renderJSONHook(location), written)
 }

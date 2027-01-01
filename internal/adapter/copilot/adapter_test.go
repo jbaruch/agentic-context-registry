@@ -9,26 +9,32 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 )
 
-// Copilot gets no update check of its own, so its notice says what it lacks
-// in plain words for text output and keeps the original message for JSON.
-func TestFreshnessSkipNoticeIsPlain(t *testing.T) {
+// Copilot runs the built-in update check through its own hook at a Git root
+// and skips it elsewhere; realization turns the skip into acr outdated advice.
+func TestFreshnessSkipNoticeOnlyOutsideAGitRoot(t *testing.T) {
 	freshness := adapter.Package{Source: "github:jbaruch/agentic-context-registry", Manifest: manifest.Manifest{Artifacts: manifest.Artifacts{Hooks: []manifest.HookArtifact{{
 		ID: "freshness-session-start", Event: manifest.HookSessionStart, Path: "internal/freshness/session-start.sh",
 	}}}}}
 	for _, test := range []struct {
 		name    string
 		copilot Adapter
-		text    string
+		skipped bool
 	}{
-		{"Git root", Adapter{GitRoot: true}, "Copilot checks for package updates at session start only when Claude Code is also selected."},
-		{"outside a Git root", Adapter{}, "Copilot runs no project hooks here, so it will not check for package updates at session start."},
+		{"Git root", Adapter{GitRoot: true}, false},
+		{"outside a Git root", Adapter{}, true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			notices, err := adapter.CheckCapabilities([]adapter.Adapter{test.copilot, codex.Adapter{}}, []adapter.Package{freshness})
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(notices) != 1 || notices[0].TextMessage != test.text || !strings.HasPrefix(notices[0].Message, "Copilot skipped github:jbaruch/agentic-context-registry") {
+			if !test.skipped {
+				if len(notices) != 0 {
+					t.Fatalf("notices = %+v, want none", notices)
+				}
+				return
+			}
+			if len(notices) != 1 || !strings.HasPrefix(notices[0].Message, "Copilot skipped github:jbaruch/agentic-context-registry") {
 				t.Fatalf("notices = %+v", notices)
 			}
 		})

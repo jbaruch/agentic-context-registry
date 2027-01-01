@@ -180,6 +180,13 @@ func groupDigits(n int) string {
 
 var antigravityInlineInclude = regexp.MustCompile(`@\[[^\]]*\]\([^)]+\)`)
 
+// TruncationError reports a root AGENTS.md over the Antigravity rule file limit.
+type TruncationError struct{ Size int }
+
+func (err *TruncationError) Error() string {
+	return fmt.Sprintf("Antigravity would truncate AGENTS.md (%d bytes; limit %d bytes). Preserve existing instructions in a separate document and shorten root AGENTS.md or the package rules", err.Size, AntigravityRuleFileLimit)
+}
+
 // VerifyAntigravityRuleContent checks the root bytes Antigravity will load.
 func VerifyAntigravityRuleContent(content []byte) error {
 	if match := antigravityInlineInclude.FindIndex(content); match != nil {
@@ -187,7 +194,7 @@ func VerifyAntigravityRuleContent(content []byte) error {
 		return fmt.Errorf("AGENTS.md:%d: ACR cannot verify Antigravity's %d-byte rule limit after expanding @[label](path). Replace the inline include with an ordinary Markdown link or move it to a separate native rule file. If the include comes from a package rule, update that package first", line, AntigravityRuleFileLimit)
 	}
 	if size := len(content); size > AntigravityRuleFileLimit {
-		return fmt.Errorf("Antigravity would truncate AGENTS.md (%d bytes; limit %d bytes). Preserve existing instructions in a separate document and shorten root AGENTS.md or the package rules", size, AntigravityRuleFileLimit)
+		return &TruncationError{Size: size}
 	}
 	return nil
 }

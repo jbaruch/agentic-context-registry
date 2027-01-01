@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/adapter/cursor"
@@ -268,7 +269,9 @@ func migratedSkillFiles(ctx context.Context, root *os.Root, packages []adapter.P
 		if !bound || len(target.Entries) != 1 || !matches(target.Entries[0]) ||
 			target.Entries[0].Adapter != agent || target.Ownership != realize.OwnershipGenerated ||
 			target.Mode != uint32(file.Mode) || target.OutputHash != fmt.Sprintf("sha256:%x", sha256.Sum256(file.Content)) {
-			if _, err := root.Lstat(file.Target); errors.Is(err, fs.ErrNotExist) {
+			// A file where a parent directory belongs holds no legacy skill; the
+			// write step names it as the blocking entry.
+			if _, err := root.Lstat(file.Target); errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
 				continue
 			} else if err != nil {
 				return nil, err
@@ -300,7 +303,7 @@ func migratedSkillFiles(ctx context.Context, root *os.Root, packages []adapter.P
 // External discovery directories cannot contain a checkout-owned migration target.
 func localMigrationTree(root *os.Root, tree string) (bool, error) {
 	_, statErr := root.Stat(tree)
-	if statErr == nil || errors.Is(statErr, fs.ErrNotExist) {
+	if statErr == nil || errors.Is(statErr, fs.ErrNotExist) || errors.Is(statErr, syscall.ENOTDIR) {
 		return statErr == nil, nil
 	}
 	project, err := filepath.EvalSymlinks(root.Name())

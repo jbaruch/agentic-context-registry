@@ -18,6 +18,7 @@ import (
 	"testing/synctest"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/setup"
 )
 
@@ -25,6 +26,16 @@ const (
 	testSkill     = "---\nname: acr\ndescription: Test.\nmetadata:\n  generated-by: acr\n---\n\n# ACR\n"
 	testReference = "# Reference\n"
 )
+
+// Skill diagnostics report the physical configuration directory.
+func skillTempDir(t *testing.T) string {
+	t.Helper()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
 
 // skillProject makes dir the working directory, with an isolated HOME.
 func skillProject(t *testing.T, dir string) {
@@ -226,6 +237,20 @@ func TestSkillReportsEarlierAgentsOnFailure(t *testing.T) {
 	if !strings.Contains(result.Message, "claude-code: installed") {
 		t.Fatalf("message omits the earlier install: %q", result.Message)
 	}
+
+	host := machineWith()
+	host.Home = t.TempDir()
+	writeTestFile(t, filepath.Join(host.Home, "blocked"), "file")
+	t.Setenv("CODEX_HOME", filepath.Join(host.Home, "blocked"))
+	in := cli.Invocation{Subcommand: "setup", Agents: []string{"claude-code", "codex"}}
+	result, err = RunSkill(t.Context(), in, host, "1", nil)
+	items := skillItems(t, result)
+	if err == nil || len(items) != 2 || items[0].Status != "installed" || items[1].Status != "failed" {
+		t.Fatalf("personal setup: %+v, %v", items, err)
+	}
+	if data, err := os.ReadFile(filepath.Join(items[0].Path, "SKILL.md")); err != nil || string(data) != cli.BundledSkill("1") {
+		t.Fatalf("earlier skill: %q, %v", data, err)
+	}
 }
 
 func TestSkillForceRefusesFile(t *testing.T) {
@@ -293,7 +318,7 @@ func TestSkillLifecycleRefusesLinksBelowAgentRoot(t *testing.T) {
 			for _, command := range []string{"setup", "status", "remove"} {
 				t.Run(command, func(t *testing.T) {
 					host := machineWith("claude")
-					host.Home = t.TempDir()
+					host.Home = skillTempDir(t)
 					link := filepath.Join(host.Home, ".claude", relative)
 					if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
 						t.Fatal(err)
@@ -897,7 +922,7 @@ func TestSkillConfirmsAllEditedDestinationsOnce(t *testing.T) {
 }
 
 func TestSkillInterruptAtConfirmation(t *testing.T) {
-	project := t.TempDir()
+	project := skillTempDir(t)
 	skillProject(t, project)
 	dir := filepath.Join(project, ".cursor/skills/acr")
 	edited := cli.BundledSkill("1") + "personal"
@@ -1123,7 +1148,7 @@ func TestSkillStatusKeepsBothEditsWithoutReceipt(t *testing.T) {
 
 func TestSkillReportsKeptStagesOnce(t *testing.T) {
 	host := machineWith()
-	host.Home = t.TempDir()
+	host.Home = skillTempDir(t)
 	t.Setenv("CODEX_HOME", "")
 	parent := filepath.Join(host.Home, ".agents", "skills")
 	stages := []string{".acr-ABCDEFGHIJKLMNOPQRSTUVWXYZ", ".acr-skill-schema_version=1-ABCDEFGHIJKLMNOPQRSTUVWXYZ", ".acr-skill-stage-v1-ABCDEFGHIJKLMNOPQRSTUVWXYZ"}
@@ -1362,6 +1387,220 @@ func TestSkillPreviewPreservesStagedPayload(t *testing.T) {
 		}
 		if data, err := os.ReadFile(file); err != nil || string(data) != "staged" {
 			t.Fatalf("%s preview changed payload: %q, %v", cmd, data, err)
+		}
+	}
+}
+
+func TestPersonalSkillSecondMoveFails(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("requires Unix directory permissions enforced for the test user")
+	}
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	host := machineWith()
+	host.Home = filepath.Join(skillTempDir(t), `owner's "home"`)
+	first := filepath.Join(host.Home, ".claude/skills/acr/SKILL.md")
+	second := filepath.Join(host.Home, ".cursor/skills/acr/SKILL.md")
+	writeTestFile(t, first, "first")
+	writeTestFile(t, second, "second")
+	if err := os.Chmod(filepath.Dir(second), 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.Chmod(filepath.Dir(second), 0o755); err != nil {
+			t.Error(err)
+		}
+	})
+	tty := NewTerminalPrompter(strings.NewReader("y\ny\n"), io.Discard, true)
+	app := cli.ApplicationFunc(func(ctx context.Context, in cli.Invocation) (cli.Result, error) {
+		return RunSkill(ctx, in, host, "1", tty)
+	})
+	_, diag, exit := runSetupCLI(t, app, "skill", "setup", "--agent", "claude-code", "--agent", "cursor")
+	if exit == 0 || !strings.Contains(diag, second) {
+		t.Fatalf("second move exit %d: %s", exit, diag)
+	}
+	if _, err := os.Stat(first); os.IsNotExist(err) {
+		_, undo, ok := strings.Cut(diag, "To restore it, run ")
+		undo, _, _ = strings.Cut(undo, "\n")
+		if !ok || undo != string(diagnostic.ShellCommand("mv", "-n", first+".personal", first)) {
+			t.Fatal(diag)
+		}
+		if err := exec.CommandContext(t.Context(), "sh", "-c", undo).Run(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for file, want := range map[string]string{first: "first", second: "second"} {
+		if data, err := os.ReadFile(file); err != nil || string(data) != want {
+			t.Fatalf("%s: %q, %v", file, data, err)
+		}
+	}
+}
+
+func TestPersonalSkillSharedConfig(t *testing.T) {
+	host := machineWith()
+	host.Home = t.TempDir()
+	file := filepath.Join(host.Home, ".agents/skills/acr/SKILL.md")
+	writeTestFile(t, file, "personal")
+	alias := filepath.Join(host.Home, ".AGENTS")
+	if _, err := os.Stat(alias); os.IsNotExist(err) {
+		t.Skip("case-sensitive filesystem")
+	} else if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CODEX_HOME", alias)
+	var prompt strings.Builder
+	tty := NewTerminalPrompter(strings.NewReader("yes\nyes\n"), &prompt, true)
+	in := cli.Invocation{Subcommand: "setup", Agents: []string{"codex", "copilot"}}
+	result, err := RunSkill(t.Context(), in, host, "1", tty)
+	if err != nil || strings.Count(prompt.String(), "[y/N]") != 1 || !strings.Contains(result.Message, "codex, copilot:") {
+		t.Fatalf("setup: %v, %s, %s", err, prompt.String(), result.Message)
+	}
+	for path, want := range map[string]string{file: cli.BundledSkill("1"), file + ".personal": "personal"} {
+		if data, err := os.ReadFile(path); err != nil || string(data) != want {
+			t.Fatalf("%s: %q, %v", path, data, err)
+		}
+	}
+	host.Home = t.TempDir()
+	t.Setenv("CODEX_HOME", filepath.Join(host.Home, ".AGENTS"))
+	result, err = RunSkill(t.Context(), in, host, "1", tty)
+	if err != nil || !strings.Contains(result.Message, "codex, copilot:") {
+		t.Fatalf("first install: %v, %s", err, result.Message)
+	}
+}
+
+func TestPersonalSkillSetup(t *testing.T) {
+	for _, answer := range []string{"\n", "yes\n", "json", "occupied", "piped", "cancel"} {
+		t.Run(answer, func(t *testing.T) {
+			host := machineWith("cursor")
+			host.Home = skillTempDir(t)
+			if answer == "piped" {
+				host.Home = filepath.Join(host.Home, "tab\tand'quote")
+			}
+			file := filepath.Join(host.Home, ".cursor/skills/acr/SKILL.md")
+			writeTestFile(t, file, "my own skill")
+			backup := file + ".personal"
+			if answer == "occupied" {
+				alias := file + ".PERSONAL"
+				writeTestFile(t, alias, "existing")
+				if _, err := os.Lstat(backup); os.IsNotExist(err) {
+					writeTestFile(t, backup, "existing")
+				}
+			}
+			var prompt strings.Builder
+			input := answer
+			if answer == "occupied" {
+				input = "yes\n"
+			}
+			tty := NewTerminalPrompter(strings.NewReader(input), &prompt, answer != "piped")
+			run := cli.ApplicationFunc(func(ctx context.Context, in cli.Invocation) (cli.Result, error) {
+				return RunSkill(ctx, in, host, "1", tty)
+			})
+			args := []string{"skill", "setup", "--agent", "cursor"}
+			if answer == "json" {
+				args = append(args, "--json")
+			}
+			if answer == "cancel" {
+				ctx, cancel := context.WithCancel(t.Context())
+				cancel()
+				_, diag, exit := runSetupCLIContext(t, ctx, run, append(args, "--agent", "claude-code")...)
+				if _, err := os.Stat(filepath.Join(host.Home, ".claude")); exit != cli.ExitUsage || !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("cancelled setup: exit %d, .claude: %v, %s", exit, err, diag)
+				}
+				return
+			}
+			out, diag, exit := runSetupCLI(t, run, args...)
+			read := func(path string) string {
+				data, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return string(data)
+			}
+			if answer == "yes\n" || answer == "occupied" {
+				if answer == "occupied" {
+					if read(backup) != "existing" {
+						t.Fatal("overwrote existing backup")
+					}
+					backup += ".2"
+				}
+				if exit != 0 || read(backup) != "my own skill" || read(file) != cli.BundledSkill("1") || !strings.Contains(prompt.String(), "[y/N]") || !strings.Contains(out, "saved your skill as "+filepath.Base(backup)+". ") {
+					t.Fatalf("exit %d %q %s %s", exit, prompt.String(), out, diag)
+				}
+				// The printed restore command removes ACR's skill, then moves the backup back.
+				_, printed, _ := strings.Cut(out, "To restore it, run:\n")
+				printed, _, _ = strings.Cut(printed, "\n")
+				remove, restore, ok := strings.Cut(printed, " && mv ")
+				if !ok || remove != "acr skill remove --agent cursor" {
+					t.Fatalf("restore command: %s", out)
+				}
+				for range 2 {
+					// Running it again after ACR's skill is gone must not fail or overwrite anything.
+					if _, diag, exit := runSetupCLI(t, run, strings.Fields(remove)[1:]...); exit != 0 {
+						t.Fatalf("remove: %s", diag)
+					}
+					if err := exec.CommandContext(t.Context(), "sh", "-c", "mv "+restore).Run(); err != nil && read(file) != "my own skill" {
+						t.Fatal(err)
+					}
+				}
+				if read(file) != "my own skill" {
+					t.Fatalf("restored %q", read(file))
+				}
+				return
+			}
+			if answer == "\n" {
+				if exit != 0 || read(file) != "my own skill" || !strings.Contains(prompt.String(), "[y/N]") || diag != "" ||
+					!strings.Contains(out, "kept your personal SKILL.md") || !strings.Contains(out, "skipped ACR setup") || strings.Count(out, "\n") != 1 {
+					t.Fatalf("exit %d %q %s %s", exit, prompt.String(), out, diag)
+				}
+				return
+			}
+			if exit != cli.ExitConflict || read(file) != "my own skill" || !strings.Contains(diag, "your own skill, so setup skipped it") || answer != "json" && !strings.Contains(diag, "Nothing was written") || !strings.Contains(diag, "acr skill setup --agent cursor") {
+				t.Fatalf("exit %d %s %s", exit, out, diag)
+			}
+			if answer == "json" {
+				if prompt.Len() != 0 || !strings.Contains(diag, `"code":"skill_conflict"`) || strings.Count(diag, "your own skill") < 2 {
+					t.Fatalf("JSON: %s %s", prompt.String(), diag)
+				}
+				return
+			}
+			if prompt.Len() != 0 {
+				t.Fatal(prompt.String())
+			}
+			_, command, ok := strings.Cut(diag, "run:\n")
+			command, _, _ = strings.Cut(command, "\n")
+			if !ok {
+				t.Fatal(diag)
+			}
+			move, setup, ok := strings.Cut(command, " && acr ")
+			if !ok {
+				t.Fatal(command)
+			}
+			if err := exec.CommandContext(t.Context(), "sh", "-c", move).Run(); err != nil {
+				t.Fatal(err)
+			}
+			if _, diag, exit := runSetupCLI(t, run, strings.Fields(setup)...); exit != 0 || read(backup) != "my own skill" || read(file) != cli.BundledSkill("1") {
+				t.Fatalf("manual recovery: %s", diag)
+			}
+		})
+	}
+}
+
+// An empty entry point without a receipt is no personal skill to back up:
+// interactive setup must not offer the move, and the destination exits 4.
+func TestEmptySkillEntryBlocksInteractiveSetup(t *testing.T) {
+	for _, body := range []string{"", " \n\t\n"} {
+		host := machineWith("cursor")
+		host.Home = skillTempDir(t)
+		file := filepath.Join(host.Home, ".cursor/skills/acr/SKILL.md")
+		writeTestFile(t, file, body)
+		var prompt strings.Builder
+		tty := NewTerminalPrompter(strings.NewReader("\n"), &prompt, true)
+		run := cli.ApplicationFunc(func(ctx context.Context, in cli.Invocation) (cli.Result, error) {
+			return RunSkill(ctx, in, host, "1", tty)
+		})
+		out, diag, exit := runSetupCLI(t, run, "skill", "setup", "--agent", "cursor")
+		data, err := os.ReadFile(file)
+		if exit != cli.ExitConflict || err != nil || string(data) != body || strings.Contains(prompt.String(), "[y/N]") {
+			t.Fatalf("body %q: exit %d, prompt %q, %s %s", body, exit, prompt.String(), out, diag)
 		}
 	}
 }

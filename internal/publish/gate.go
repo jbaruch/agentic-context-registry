@@ -82,6 +82,12 @@ func (gate *Gate) validateArchive(ctx context.Context, assets ReleaseAssets, wor
 	}
 	archive := extractedPackage{Root: packageRoot, Manifest: value}
 	if err := archive.checkAntigravity(ctx, filepath.Join(workspace, "project"), assets.Evidence); err != nil {
+		// Only the author can fix this, so the CLI must not tell them to retry.
+		if size, ok := errors.AsType[*adapter.TruncationError](err); ok {
+			refusal := publishError(CodeAdapterRealization, "Shorten the package's rules: %s", adapter.AntigravitySizeNote(size.Size))
+			refusal.Actionable = true
+			return refusal
+		}
 		return publishError(CodeAdapterRealization, "codex and antigravity failed the publication realization gate: %v\nfix the package before publishing", err)
 	}
 	return nil
@@ -94,7 +100,17 @@ func (pkg extractedPackage) MaterializeLocked(context.Context, dependency.Locked
 	return dependency.MaterializedPackage(pkg), func() error { return nil }, nil
 }
 
+// checkAntigravity accepts what a consumer's codex+antigravity install accepts:
+// shared skill folders, or the native folders when only those fit the rules.
 func (pkg extractedPackage) checkAntigravity(ctx context.Context, projectRoot string, evidence Metadata) error {
+	err := pkg.realizePaired(ctx, projectRoot, evidence, true)
+	if _, ok := errors.AsType[*adapter.TruncationError](err); !ok {
+		return err
+	}
+	return pkg.realizePaired(ctx, projectRoot+"-native", evidence, false)
+}
+
+func (pkg extractedPackage) realizePaired(ctx context.Context, projectRoot string, evidence Metadata, shared bool) error {
 	if err := os.Mkdir(projectRoot, 0o700); err != nil {
 		return fmt.Errorf("create paired project: %w", err)
 	}
@@ -102,7 +118,7 @@ func (pkg extractedPackage) checkAntigravity(ctx context.Context, projectRoot st
 	state := dependency.State{
 		Project: dependency.Project{
 			SchemaVersion: dependency.CurrentSchemaVersion, Agents: []string{"codex", "antigravity"},
-			SharedSkills: true, Freshness: "none", Dependencies: []dependency.Declaration{pin},
+			SharedSkills: shared, Freshness: "none", Dependencies: []dependency.Declaration{pin},
 		},
 		Lock: dependency.Lockfile{
 			SchemaVersion: dependency.CurrentSchemaVersion,

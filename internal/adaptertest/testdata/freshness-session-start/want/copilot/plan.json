@@ -1,0 +1,97 @@
+{
+  "operations": [
+    {
+      "kind": "create",
+      "path": ".github/hooks/acr-hook.py",
+      "ownershipBefore": "unmanaged",
+      "ownershipAfter": "generated-only",
+      "afterHash": "sha256:3e5d33d50d188080bce2a0389ae6d80a3e3d5386c85ccc747fdaafe26f451192",
+      "reason": "create missing managed output",
+      "mode": 493
+    },
+    {
+      "kind": "create",
+      "path": ".github/hooks/acr.json",
+      "ownershipBefore": "unmanaged",
+      "ownershipAfter": "generated-only",
+      "afterHash": "sha256:2680236f68d25fc87d8c22967ab3dad03bc4adcc3b5a740d117730bad3bc8c2e",
+      "reason": "create missing managed output",
+      "mode": 420
+    },
+    {
+      "kind": "create",
+      "path": ".github/hooks/acr__jbaruch__agentic-context-registry__freshness-session-start/session-start.sh",
+      "ownershipBefore": "unmanaged",
+      "ownershipAfter": "generated-only",
+      "afterHash": "sha256:328496cadd26702a7989dc29e488aa3ba0a7c3b23174520eea5b377d281c8247",
+      "reason": "create missing managed output",
+      "mode": 493
+    }
+  ],
+  "ledger": {
+    "schemaVersion": 1,
+    "targets": [
+      {
+        "path": ".github/hooks/acr-hook.py",
+        "mode": 493,
+        "ownership": "generated-only",
+        "outputHash": "sha256:3e5d33d50d188080bce2a0389ae6d80a3e3d5386c85ccc747fdaafe26f451192",
+        "entries": [
+          {
+            "source": "github:jbaruch/agentic-context-registry",
+            "artifactId": "hook-translator",
+            "artifactKind": "file",
+            "sourcePath": "internal/adapter/acr-hook.py",
+            "adapter": "copilot",
+            "adapterVersion": "1.0.1",
+            "managedHash": "sha256:3e5d33d50d188080bce2a0389ae6d80a3e3d5386c85ccc747fdaafe26f451192"
+          }
+        ]
+      },
+      {
+        "path": ".github/hooks/acr.json",
+        "mode": 420,
+        "ownership": "generated-only",
+        "outputHash": "sha256:2680236f68d25fc87d8c22967ab3dad03bc4adcc3b5a740d117730bad3bc8c2e",
+        "entries": [
+          {
+            "source": "github:jbaruch/agentic-context-registry",
+            "artifactId": "copilot-hook-config-version",
+            "artifactKind": "structured-entry",
+            "sourcePath": "internal/adapter/acr-hook.py",
+            "adapter": "copilot",
+            "adapterVersion": "1.0.1",
+            "managedHash": "sha256:f9a42cd4321cf83a1f7ea688088609c6e961802b4489898281f90f202c5ddef4"
+          },
+          {
+            "source": "github:jbaruch/agentic-context-registry",
+            "artifactId": "freshness-session-start",
+            "artifactKind": "structured-entry",
+            "sourcePath": "internal/freshness/session-start.sh",
+            "adapter": "copilot",
+            "adapterVersion": "1.0.1",
+            "managedHash": "sha256:a91dd913278318fa155881c7722ba232516fee37fc8fde865faba5f0ef6d663b"
+          }
+        ]
+      },
+      {
+        "path": ".github/hooks/acr__jbaruch__agentic-context-registry__freshness-session-start/session-start.sh",
+        "mode": 493,
+        "ownership": "generated-only",
+        "outputHash": "sha256:328496cadd26702a7989dc29e488aa3ba0a7c3b23174520eea5b377d281c8247",
+        "entries": [
+          {
+            "source": "github:jbaruch/agentic-context-registry",
+            "artifactId": "freshness-session-start",
+            "artifactKind": "file",
+            "sourcePath": "internal/freshness/session-start.sh",
+            "adapter": "copilot",
+            "adapterVersion": "1.0.1",
+            "managedHash": "sha256:328496cadd26702a7989dc29e488aa3ba0a7c3b23174520eea5b377d281c8247"
+          }
+        ]
+      }
+    ]
+  },
+  "ledgerChanged": true
+}
