@@ -39,19 +39,7 @@ func newApplication(service *Service, fallback cli.Application) *Application {
 // Execute dispatches authored validation and publish, delegating other commands.
 func (application *Application) Execute(ctx context.Context, invocation cli.Invocation) (cli.Result, error) {
 	if invocation.Command == cli.CommandValidate {
-		target := invocation.ValidationPath
-		if target == "" {
-			target = "."
-		}
-		// Concatenate rather than Join so symlink/.. spellings survive; skip "." parts.
-		if project := invocation.ProjectDirectory; !filepath.IsAbs(target) && project != "" && project != "." {
-			if target == "." {
-				target = project
-			} else {
-				target = project + string(filepath.Separator) + target
-			}
-		}
-		result, err := validateAt(ctx, target, invocation)
+		result, err := validateAt(ctx, operandPath(invocation.ProjectDirectory, invocation.ValidationPath), invocation)
 		// Text refusals carry only the diagnostic. The ordered issue list belongs to the JSON envelope.
 		if err != nil && invocation.Output != cli.OutputJSON {
 			return cli.Result{}, err
@@ -61,14 +49,7 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 	if invocation.Command != cli.CommandPublish {
 		return application.fallback.Execute(ctx, invocation)
 	}
-	target := invocation.PublicationPath
-	if target == "" {
-		target = "."
-	}
-	if !filepath.IsAbs(target) {
-		target = filepath.Join(invocation.ProjectDirectory, target)
-	}
-	result, err := application.service.publish(ctx, target, invocation)
+	result, err := application.service.publish(ctx, operandPath(invocation.ProjectDirectory, invocation.PublicationPath), invocation)
 	if err != nil {
 		if publish.OutsideRepository(err) {
 			validate := invocation
@@ -87,6 +68,21 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 		message = fmt.Sprintf("Release %s is publishable with %d assets. Nothing was uploaded.\nRerun without --dry-run to upload it.", result.Tag, len(result.Assets))
 	}
 	return cli.Result{Message: message, Value: result}, nil
+}
+
+// operandPath resolves a package operand against the project directory. It
+// concatenates rather than joins so symlink/.. spellings reach the OS intact.
+func operandPath(project, target string) string {
+	if target == "" {
+		target = "."
+	}
+	if filepath.IsAbs(target) || project == "" || project == "." {
+		return target
+	}
+	if target == "." {
+		return project
+	}
+	return project + string(filepath.Separator) + target
 }
 
 func publicationError(err error) error {
