@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -277,6 +278,9 @@ func (e *projectEdit) skipSpace(pos int) int {
 	return pos
 }
 
+// A comment between an entry's dash and its first key can hold a hyphen.
+var entryDash = regexp.MustCompile(`(?m)^[ \t]*-`)
+
 func (e *projectEdit) remove(parent, first, last *yaml.Node) error {
 	start := e.offset(first)
 	end, err := e.end(last, parent)
@@ -290,10 +294,11 @@ func (e *projectEdit) remove(parent, first, last *yaml.Node) error {
 			e.edits = append(e.edits, replacement{comma, 1, ""})
 		}
 	} else if parent.Kind == yaml.SequenceNode {
-		start = strings.LastIndexByte(e.source[:start], '-')
-		if start < 0 {
+		dashes := entryDash.FindAllStringIndex(e.source[:start], -1)
+		if len(dashes) == 0 {
 			return fmt.Errorf("cannot locate the entry at agents.yaml line %d", first.Line)
 		}
+		start = dashes[len(dashes)-1][1] - 1
 	}
 	if parent.Style&yaml.FlowStyle == 0 {
 		line := strings.LastIndexByte(e.source[:start], '\n') + 1

@@ -14,7 +14,7 @@ Four rules apply to project realization and its state:
 
 The undo steps that run `acr init` or `acr realize` after restoring state apply when the restored project is configured for ACR. For a first-time init, install, or Tessl migration into an unconfigured project, restore the prior contents or absence of the state and shared files, including `.agents/.gitignore`. Remove only the ACR-generated output created by the command. This restores the checkout directly.
 
-While a locked package ships skills, `acr init`, `acr install`, `acr update`, `acr uninstall` and full `acr realize` write `sharedSkills` in `agents.yaml`: `true` while Antigravity is selected, also after you restore `false`, and `false` when sharing would load a plugin skill twice for a selected agent. `--lock-only` leaves this to the next full realization. To keep sharing disabled, first select your agents without Antigravity: `acr init --agent NAME ... --non-interactive`. Then run the undo step.
+While a locked package ships skills, `acr init`, `acr install`, `acr update`, `acr uninstall` and full `acr realize` save `sharedSkills` in `agents.yaml`: `true` when Antigravity is selected, also over `false`, and `false` when sharing would load a plugin skill twice for a selected agent. The next full realization moves the skills. With `--lock-only`, only an install that adds an agent to a configured project saves it. Before an undo step that runs `acr init` or `acr realize`, restore the state files, then check `agents.yaml`. While it selects Antigravity, that step turns sharing on again, and a `sharedSkills: true` already in the file can stay without Antigravity too.
 
 | Command | May create or overwrite | May remove | Never touches | Undo |
 | --- | --- | --- | --- | --- |

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sort"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
@@ -125,7 +126,7 @@ func Initialize(ctx context.Context, root string, selection Selection, dryRun bo
 			InstructionNotice: migration.notice,
 			SharingNotice:     sharingNotice,
 			HasLockedPackages: len(state.Lock.Dependencies) > 0,
-			Changed:           sharingNotice.Code != "" || !reflect.DeepEqual(project.Agents, agents) || project.Freshness != selection.Freshness || selection.Track && !project.TrackRealized,
+			Changed:           sharingNotice.Code != "" || !slices.Equal(project.Agents, agents) || project.Freshness != selection.Freshness || selection.Track && !project.TrackRealized,
 			Agents:            agents,
 			Previous:          project.Agents,
 			Freshness:         selection.Freshness,
