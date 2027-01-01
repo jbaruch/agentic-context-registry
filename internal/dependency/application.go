@@ -434,10 +434,84 @@ func changeOutput(invocation cli.Invocation, result ChangeResult, notices []cli.
 			message += "\n" + result.FollowUp
 		}
 	}
+	if receipt := result.Receipt(invocation, nil); receipt != "" {
+		message = receipt + "\n" + message
+	}
 	if details := result.Details(invocation.DryRun); details != "" {
 		message += "\n" + details
 	}
 	return cli.Result{Message: message, Value: result, Notices: notices}
+}
+
+// Receipt names the package an install put in place, its version and source.
+// It is empty for other commands. A repeat that changed no lock row says
+// "Already" unless plan, the realization this run planned, changes a file of
+// the package.
+func (result ChangeResult) Receipt(invocation cli.Invocation, plan *realize.Plan) string {
+	source := invocation.Source
+	if i := slices.IndexFunc(result.Dependencies, func(locked LockedDependency) bool {
+		return invocation.LocalPath != "" && locked.Kind == ResolutionLocal && locked.Path == invocation.LocalPath
+	}); i >= 0 {
+		source = result.Dependencies[i].Source
+	}
+	if invocation.Command != cli.CommandInstall || source == "" || result.proposed == nil {
+		return ""
+	}
+	state := result.proposed
+	index, found := findDeclaration(state.Project.Dependencies, source)
+	if !found {
+		return ""
+	}
+	identity := DependencyStatus{Declaration: state.Project.Dependencies[index], Locked: lockFor(*state, source)}.description()
+	verb, past := "install", "Installed"
+	if invocation.LockOnly || len(state.Project.Agents) == 0 {
+		verb, past = "lock", "Locked"
+	}
+	switch {
+	case !result.Changed && (plan == nil || !changesSource(*state, *plan, source)):
+		past = "Already " + strings.ToLower(past)
+	case invocation.DryRun:
+		past = "Would " + verb
+	}
+	return past + " " + identity + "."
+}
+
+// changesSource reports whether plan writes or removes a file of source. A
+// shared file counts when it is recreated or when its entry for source changes.
+func changesSource(state State, plan realize.Plan, source string) bool {
+	before, err := realize.DecodeLedger(state.Lock.Realization)
+	if err != nil {
+		return true
+	}
+	was, will := sourceFiles(before, source), sourceFiles(plan.NextLedger, source)
+	for _, operation := range plan.Operations {
+		if operation.Kind == realize.OperationPreserve || operation.Kind == realize.OperationConflict {
+			continue
+		}
+		if len(will[operation.Path]) != 0 && operation.Kind == realize.OperationCreate {
+			return true
+		}
+		if !slices.Equal(was[operation.Path], will[operation.Path]) {
+			return true
+		}
+	}
+	return false
+}
+
+// sourceFiles maps each target path to the sorted hashes of its entries for source.
+func sourceFiles(ledger realize.Ledger, source string) map[string][]string {
+	files := map[string][]string{}
+	for _, target := range ledger.Targets {
+		for _, entry := range target.Entries {
+			if entry.Source == source {
+				files[target.Path] = append(files[target.Path], entry.ManagedHash)
+			}
+		}
+	}
+	for _, hashes := range files {
+		slices.Sort(hashes)
+	}
+	return files
 }
 
 // Details reports versions and barriers independently of the dependency write status.

@@ -64,6 +64,10 @@ func NewWindowsApplication(github dependency.GitHub) cli.Application {
 	return cli.ApplicationFunc(func(ctx context.Context, invocation cli.Invocation) (cli.Result, error) {
 		switch invocation.Command {
 		case cli.CommandInstall, cli.CommandUninstall:
+			// A bare uninstall lists what is installed.
+			if invocation.Command == cli.CommandUninstall && invocation.Source == "" {
+				break
+			}
 			if err := checkWindowsSource(invocation); err != nil {
 				return cli.Result{}, err
 			}
@@ -208,7 +212,10 @@ func (application *Application) resolveThenRealize(ctx context.Context, invocati
 	}
 	if err != nil {
 		var concurrent *ConcurrentStateChangeError
-		if !errors.As(err, &concurrent) {
+		if errors.As(err, &concurrent) {
+			// The files were written, but nothing is installed.
+			result.Message = strings.TrimPrefix(result.Message, change.Receipt(invocation, nil)+"\n")
+		} else {
 			result.Message = change.Details(invocation.DryRun)
 		}
 		var refusal *cli.Error
@@ -224,6 +231,19 @@ func (application *Application) resolveThenRealize(ctx context.Context, invocati
 		}
 		message += "\nWrote " + strings.Join(realized.setupFiles, " and ") + "."
 	}
+	changes := changeCount(realized.Plan)
+	written, removed, kept := splitRemoved(realized.Plan)
+	if destinations := receiptDestinations(written); destinations != "" {
+		message += "\n" + destinations
+	}
+	if destinations := receiptDestinations(removed); destinations != "" {
+		verb := "Removed: "
+		if invocation.DryRun {
+			verb = "Would remove: "
+		}
+		message += "\n" + verb + destinations
+	}
+	message += keptLine(kept, invocation.DryRun)
 	if realized.RolledBack {
 		message = "Rolled back the interrupted transaction.\n" + message
 	}
@@ -231,7 +251,12 @@ func (application *Application) resolveThenRealize(ctx context.Context, invocati
 	realized.Notices = nil
 	result.PackageContents = realized.PackageContents
 	result.Value = resolvedRealization{ChangeResult: change, Realization: realized}
-	if invocation.Command != cli.CommandUpdate || mode != realize.ModeApply || realized.RolledBack || changeCount(realized.Plan) != 0 {
+	if invocation.Command != cli.CommandUpdate || mode != realize.ModeApply || realized.RolledBack || changes != 0 {
+		if receipt := change.Receipt(invocation, &realized.Plan); receipt != "" {
+			// Locked earlier, but this run put the package's files in place.
+			_, rest, _ := strings.Cut(result.Message, "\n")
+			result.Message = receipt + "\n" + rest
+		}
 		result.Message += "\n" + message
 	}
 	return result, nil
@@ -320,7 +345,7 @@ func (application *Application) uninstall(ctx context.Context, invocation cli.In
 	if _, err := dependency.SourceScheme(invocation.Source); err != nil {
 		var invalid *dependency.SourceSchemeError
 		if errors.As(err, &invalid) {
-			return cli.Result{}, &cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Message: invalid.Error(), Cause: err}
+			return cli.Result{}, &cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Message: invalid.Error(), Actionable: true, Cause: err}
 		}
 		return cli.Result{}, realizationError(ctx, err, cli.CommandUninstall)
 	}
@@ -393,21 +418,10 @@ func uninstallError(ctx context.Context, err error) error {
 	return realizationError(ctx, err, cli.CommandUninstall)
 }
 
-// uninstallMessage names the removed release, how many targets were deleted
-// outright, how many kept unmanaged content, and the agents it covered. Under
-// --lock-only nothing was realized, so it names the follow-up instead.
+// uninstallMessage names the removed release, the agents it covered and where
+// it removed native files. Under --lock-only nothing was realized, so it names
+// the follow-up instead.
 func uninstallMessage(result UninstallResult, dryRun, lockOnly bool) string {
-	deleted, spliced := 0, 0
-	for _, operation := range result.Plan.Operations {
-		if operation.Kind != realize.OperationRemove {
-			continue
-		}
-		if operation.AfterHash == "" {
-			deleted++
-			continue
-		}
-		spliced++
-	}
 	removed := result.Source
 	if result.Removed != nil {
 		removed += "@" + result.Removed.Reference()
@@ -426,15 +440,16 @@ func uninstallMessage(result UninstallResult, dryRun, lockOnly bool) string {
 		}
 		return message
 	}
-	effects := "Deleted %d target(s) and spliced %d shared target(s)"
-	if dryRun {
-		effects = "Would delete %d target(s) and splice %d shared target(s)"
-	}
-	message := fmt.Sprintf("%s %s.\n", verb, removed) + fmt.Sprintf(effects, deleted, spliced)
+	message := fmt.Sprintf("%s %s", verb, removed)
 	if len(result.Agents) != 0 {
 		message += " for " + strings.Join(result.Agents, ", ")
 	}
-	return message + "."
+	message += "."
+	written, gone, kept := splitRemoved(result.Plan)
+	if destinations := receiptDestinations(append(written, gone...)); destinations != "" {
+		message += "\n" + destinations
+	}
+	return message + keptLine(kept, dryRun)
 }
 
 func realizationNotices(invocation cli.Invocation, notices []adapter.Notice, unchangedApply bool) []cli.Notice {
