@@ -41,7 +41,7 @@ var errUninstallRolledBack = errors.New("rolled back the interrupted transaction
 type RemainingPackagesError struct {
 	Source    string
 	Remaining int
-	project   string
+	retry     string
 	Err       error
 }
 
@@ -50,7 +50,7 @@ func (err *RemainingPackagesError) Error() string       { return err.message(fal
 func (err *RemainingPackagesError) TextMessage() string { return err.message(true) }
 func (err *RemainingPackagesError) message(human bool) string {
 	return diagnostic.Messagef(human, "cannot re-render the %d package(s) that remain after uninstalling %s: %v\nre-run `%s` with access to those sources",
-		err.Remaining, err.Source, err.Err, cli.ProjectCommand(err.project, "acr", "uninstall", err.Source))
+		err.Remaining, err.Source, err.Err, err.retry)
 }
 
 // Unwrap exposes the materialization failure.
@@ -257,7 +257,15 @@ func (service *Service) uninstallState(ctx context.Context, root *os.Root, proje
 	if err != nil {
 		var materialization *MaterializationError
 		if errors.As(err, &materialization) {
-			return UninstallResult{}, &RemainingPackagesError{project: cli.RecoveryProject(ctx, root.Name()), Source: source, Remaining: len(pruned.Lock.Dependencies), Err: materialization.Err}
+			retry := cli.RecoveryCommand(ctx, cli.CommandUninstall, nil)
+			if cli.RecoveryProject(ctx, "") == "" {
+				args := []string{"acr", "uninstall", source}
+				if dryRun {
+					args = append(args, "--dry-run")
+				}
+				retry = cli.ProjectCommand(root.Name(), args...)
+			}
+			return UninstallResult{}, &RemainingPackagesError{retry: retry, Source: source, Remaining: len(pruned.Lock.Dependencies), Err: materialization.Err}
 		}
 		return UninstallResult{}, err
 	}
