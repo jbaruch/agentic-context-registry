@@ -252,7 +252,7 @@ func (application *Application) resolveThenRealize(ctx context.Context, invocati
 	result.PackageContents = realized.PackageContents
 	result.Value = resolvedRealization{ChangeResult: change, Realization: realized}
 	if invocation.Command != cli.CommandUpdate || mode != realize.ModeApply || realized.RolledBack || changes != 0 {
-		if receipt := change.Receipt(invocation, &realized.Plan.NextLedger); receipt != "" {
+		if receipt := change.Receipt(invocation, &realized.Plan); receipt != "" {
 			// Locked earlier, but this run put the package's files in place.
 			_, rest, _ := strings.Cut(result.Message, "\n")
 			result.Message = receipt + "\n" + rest

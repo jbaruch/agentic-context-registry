@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 
@@ -446,8 +445,9 @@ func changeOutput(invocation cli.Invocation, result ChangeResult, notices []cli.
 
 // Receipt names the package an install put in place, its version and source.
 // It is empty for other commands. A repeat that changed no lock row says
-// "Already" unless next, the ledger this run wrote, changed the package's files.
-func (result ChangeResult) Receipt(invocation cli.Invocation, next *realize.Ledger) string {
+// "Already" unless plan, the realization this run planned, changes a file of
+// the package.
+func (result ChangeResult) Receipt(invocation cli.Invocation, plan *realize.Plan) string {
 	source := invocation.Source
 	if i := slices.IndexFunc(result.Dependencies, func(locked LockedDependency) bool {
 		return invocation.LocalPath != "" && locked.Kind == ResolutionLocal && locked.Path == invocation.LocalPath
@@ -468,7 +468,7 @@ func (result ChangeResult) Receipt(invocation cli.Invocation, next *realize.Ledg
 		verb, past = "lock", "Locked"
 	}
 	switch {
-	case !result.Changed && (next == nil || sameFiles(*state, *next, source)):
+	case !result.Changed && (plan == nil || !changesSource(*state, *plan, source)):
 		past = "Already " + strings.ToLower(past)
 	case invocation.DryRun:
 		past = "Would " + verb
@@ -476,24 +476,40 @@ func (result ChangeResult) Receipt(invocation cli.Invocation, next *realize.Ledg
 	return past + " " + identity + "."
 }
 
-// sameFiles reports whether next records the files state records for source.
-func sameFiles(state State, next realize.Ledger, source string) bool {
+// changesSource reports whether plan writes or removes a file of source. A
+// shared file counts when it is recreated or when its entry for source changes.
+func changesSource(state State, plan realize.Plan, source string) bool {
 	before, err := realize.DecodeLedger(state.Lock.Realization)
-	return err == nil && maps.Equal(sourceFiles(before, source), sourceFiles(next, source))
+	if err != nil {
+		return true
+	}
+	was, will := sourceFiles(before, source), sourceFiles(plan.NextLedger, source)
+	for _, operation := range plan.Operations {
+		if operation.Kind == realize.OperationPreserve || operation.Kind == realize.OperationConflict {
+			continue
+		}
+		if len(will[operation.Path]) != 0 && operation.Kind == realize.OperationCreate {
+			return true
+		}
+		if !slices.Equal(was[operation.Path], will[operation.Path]) {
+			return true
+		}
+	}
+	return false
 }
 
-type sourceFile struct {
-	path, hash string
-}
-
-func sourceFiles(ledger realize.Ledger, source string) map[sourceFile]bool {
-	files := map[sourceFile]bool{}
+// sourceFiles maps each target path to the sorted hashes of its entries for source.
+func sourceFiles(ledger realize.Ledger, source string) map[string][]string {
+	files := map[string][]string{}
 	for _, target := range ledger.Targets {
 		for _, entry := range target.Entries {
 			if entry.Source == source {
-				files[sourceFile{target.Path, entry.ManagedHash}] = true
+				files[target.Path] = append(files[target.Path], entry.ManagedHash)
 			}
 		}
+	}
+	for _, hashes := range files {
+		slices.Sort(hashes)
 	}
 	return files
 }

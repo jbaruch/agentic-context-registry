@@ -74,6 +74,27 @@ func TestReceiptsNamePackageVersionAndDestination(t *testing.T) {
 		t.Errorf("repeated install receipt:\n%s", repeated)
 	}
 
+	// Restoring a deleted output is work, whether the package owns the file
+	// alone or shares it with the project's instructions.
+	for _, deleted := range []string{skill + "/SKILL.md", "CLAUDE.md"} {
+		if err := os.Remove(project.path(deleted)); err != nil {
+			t.Fatal(err)
+		}
+		before := project.snapshot()
+		preview := project.run(0, "install", v1.source, "--dry-run", "--non-interactive").output()
+		if !strings.HasPrefix(preview, "Would install github:example/alpha v1.0.0 (tracks latest).") {
+			t.Errorf("preview of restoring %s:\n%s", deleted, preview)
+		}
+		project.assertUnchanged(before, "install preview")
+		restored := project.run(0, "install", v1.source, "--non-interactive").output()
+		if !strings.HasPrefix(restored, "Installed github:example/alpha v1.0.0 (tracks latest).") {
+			t.Errorf("install that restored %s:\n%s", deleted, restored)
+		}
+		if _, err := os.Stat(project.path(deleted)); err != nil {
+			t.Errorf("install did not restore %s: %v", deleted, err)
+		}
+	}
+
 	github.SeedRelease(v2.fullName, v2.tag, v2.commit, v2.archive)
 	updated := project.run(0, "update", "--non-interactive").output()
 	if !strings.Contains(updated, "github:example/alpha v1.0.0 -> v2.0.0") || destinationLine(t, updated) == "" {
