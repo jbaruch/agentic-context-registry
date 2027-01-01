@@ -48,7 +48,6 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 	}
 	if application.interactive(invocation) && (invocation.Command == cli.CommandRealize || invocation.Command == cli.CommandInit || invocation.Command == cli.CommandInstall || invocation.Command == cli.CommandUpdate) {
 		ctx = realizeapp.WithSelectionChoice(ctx, application.chooseSelection)
-		ctx = realizeapp.WithSharingConfirmation(ctx, application.confirmSharing)
 	}
 	invocation, err := application.expandAllAgents(ctx, invocation)
 	if err != nil {
