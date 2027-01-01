@@ -54,7 +54,7 @@ func (application *Application) initialize(ctx context.Context, invocation cli.I
 	response.Notices = append(response.Notices, notices...)
 	// Realization would refuse packages that still need their grants or a lock.
 	if selection.Expected == nil || invocation.DryRun || len(result.InstructionHosts) != 0 || !result.Changed && !result.HasLockedPackages ||
-		declaredInstall(result, cli.RecoveryProject(ctx, invocation.ProjectDirectory)) != nil {
+		installFirst(result, cli.RecoveryProject(ctx, invocation.ProjectDirectory)) {
 		return response, nil
 	}
 	command := map[bool]cli.Command{true: cli.CommandRealize, false: cli.CommandCheck}[result.Changed]
@@ -728,17 +728,26 @@ func replacedAgents(result setup.Result, dryRun bool) string {
 	return fmt.Sprintf("%s %s with %s. Name every agent to keep.\n", verb, strings.Join(result.Previous, ", "), selectionText(result.Agents))
 }
 
-// declaredInstall lists the local grants and the install that declared
-// packages need before realization can load them, or nil when realize can.
-func declaredInstall(result setup.Result, projectDirectory string) []string {
+func installFirst(result setup.Result, projectDirectory string) bool {
+	commands, _ := declaredInstall(result, projectDirectory)
+	return commands != nil
+}
+
+// declaredInstall lists the local grants, Tessl pins and the install that
+// declared packages need before realization can load them, or nil when realize
+// can. unpinned reports a Tessl pin that restoring the lock would also provide.
+func declaredInstall(result setup.Result, projectDirectory string) (commands []string, unpinned bool) {
 	if len(result.Project.Dependencies) == 0 {
-		return nil
+		return nil, false
 	}
-	commands := result.Project.SchemaUpgradeCommands(projectDirectory)
-	if result.HasLockedPackages && len(commands) == 1 {
-		return nil
+	state := dependency.State{Project: result.Project, Lock: result.Lock}
+	state.Project.Freshness = result.Freshness
+	pins := state.PinCommands(projectDirectory)
+	commands = result.Project.SchemaUpgradeCommands(projectDirectory)
+	if result.HasLockedPackages && len(commands) == 1 && len(pins) == 0 {
+		return nil, false
 	}
-	return commands
+	return append(commands[:len(commands)-1], append(pins, commands[len(commands)-1])...), len(pins) != 0
 }
 
 func initMessage(ctx context.Context, result setup.Result, dryRun bool, projectDirectory string) string {
@@ -754,8 +763,11 @@ func initMessage(ctx context.Context, result setup.Result, dryRun bool, projectD
 	}
 	selection := strings.Join(result.Agents, ", ")
 	followup := "To preview a package, replace OWNER/REPO with its GitHub repository:\n" + cli.ProjectCommand(projectDirectory, "acr", "install", "OWNER/REPO", "--dry-run")
-	if commands := declaredInstall(result, projectDirectory); commands != nil {
+	if commands, unpinned := declaredInstall(result, projectDirectory); commands != nil {
 		followup = "To install the declared packages, run:\n" + strings.Join(commands, "\n")
+		if unpinned {
+			followup = "To install the declared packages, restore the reviewed lock or run:\n" + strings.Join(commands, "\n")
+		}
 	} else if result.HasLockedPackages {
 		followup = "To load the locked plugins, run " + cli.RecoveryCommand(ctx, cli.CommandRealize, nil)
 	}

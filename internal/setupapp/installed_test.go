@@ -1461,3 +1461,19 @@ func TestFirstStepCommandsPasteIntoShell(t *testing.T) {
 		}
 	}
 }
+
+func TestInitPinsUnlockedTesslBeforeInstall(t *testing.T) {
+	t.Setenv("ACR_STATE_HOME", t.TempDir())
+	root := t.TempDir()
+	writeTestFile(t, filepath.Join(root, dependency.ProjectFilename), "schemaVersion: 2\ndependencies: [{source: tessl:owner/plugin, requested: 1.2.3}]\n")
+	app := installedApplication(realizeapp.NewApplication(nil), &recordingPrompter{}, nil, "codex")
+	out, diag, exit := runSetupCLI(t, app, "init", "--agent", "codex", "--freshness", "outdated", "--project", root)
+	if exit != 0 {
+		t.Fatalf("init exit %d: %s %s", exit, out, diag)
+	}
+	got := pastedCommands(t, out, "To install the declared packages, restore the reviewed lock or run:\n")
+	want := [][]string{{"install", "tessl:owner/plugin@1.2.3", "--lock-only", "--project", root}, {"install", "--project", root}}
+	if !slices.EqualFunc(got, want, slices.Equal) {
+		t.Fatalf("commands %q, want %q", got, want)
+	}
+}

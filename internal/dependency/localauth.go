@@ -196,3 +196,18 @@ func (project Project) SchemaUpgradeCommands(directory string) []string {
 	slices.Sort(commands)
 	return append(commands, cli.ProjectCommand(directory, "acr", "install"))
 }
+
+// PinCommands lists the explicit installs that establish the Tessl pins a bare
+// install refuses to resolve without a lock under the project's freshness.
+func (state State) PinCommands(directory string) []string {
+	if state.Project.Freshness == string(cli.FreshnessInstall) {
+		return nil
+	}
+	var commands []string
+	for _, d := range state.Project.Dependencies {
+		if strings.HasPrefix(d.Source, "tessl:") && d.Requested != "latest" && d.Requested != RequestedLocal && lockFor(state, d.Source) == nil {
+			commands = append(commands, repairCommand(directory, &TesslPinRequiredError{d.Source, d.Requested}))
+		}
+	}
+	return commands
+}
