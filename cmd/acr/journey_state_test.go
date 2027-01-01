@@ -1114,12 +1114,12 @@ func TestListOutdatedMixedLocalRepairs(t *testing.T) {
 						t.Fatal(out)
 					}
 				} else if scenario == "two authorizations" {
-					_, rest, found := strings.Cut(out, "Run `")
-					realize, _, _ := strings.Cut(rest, "`")
-					if !found || !strings.HasPrefix(realize, "acr realize --project ") {
+					_, rest, found := strings.Cut(out, "Run `acr realize --project ")
+					if !found {
 						t.Fatal(out)
 					}
-					if output, exit := runPrintedRepair(t, remote, realize); exit != 0 {
+					realize := printedCommand.FindStringSubmatch("run acr realize --project " + rest)
+					if output, exit := runPrintedRepair(t, remote, realize[1]); exit != 0 {
 						t.Fatal(output)
 					}
 				}
@@ -1163,8 +1163,7 @@ func executeReportedStep(t *testing.T, project *journeyProject, report, expected
 	if start < 0 {
 		t.Fatalf("missing command %q in:\n%s", expected, report)
 	}
-	command, _, _ := strings.Cut(report[start:], "\n")
-	command, _, _ = strings.Cut(command, "`")
+	command := printedCommand.FindStringSubmatch("run " + report[start:])[1]
 	if command != expected {
 		t.Fatalf("unexpected command %q, want %q", command, expected)
 	}
@@ -1321,11 +1320,11 @@ func TestCheckOfflineWithUnauthorizedLocal(t *testing.T) {
 }
 
 func TestLockedPackageVersionRepair(t *testing.T) {
-	github := newInProcessJourneyGitHub(t)
 	pkg := newJourneySmallPackage(t, "owner/widget", "1.0.0")
-	github.SeedRelease(pkg.fullName, pkg.tag, pkg.commit, pkg.archive)
-	for _, ref := range []string{pkg.tag, pkg.commit, "latest", "held"} {
+	for _, ref := range []string{pkg.tag, pkg.commit, "held", "latest"} {
 		t.Run(ref, func(t *testing.T) {
+			github := newInProcessJourneyGitHub(t)
+			github.SeedRelease(pkg.fullName, pkg.tag, pkg.commit, pkg.archive)
 			p := newJourneyProject(t, github)
 			p.run(0, "init", "--agent", "codex", "--freshness", "none", "--non-interactive")
 			requested := ref
