@@ -1319,3 +1319,41 @@ func TestCheckOfflineWithUnauthorizedLocal(t *testing.T) {
 	executeReportedStep(t, project, result, cli.ProjectCommand(project.root, "acr", "realize"))
 	project.run(0, "check")
 }
+
+func TestLockedPackageVersionRepair(t *testing.T) {
+	github := newInProcessJourneyGitHub(t)
+	pkg := newJourneySmallPackage(t, "owner/widget", "1.0.0")
+	github.SeedRelease(pkg.fullName, pkg.tag, pkg.commit, pkg.archive)
+	for _, ref := range []string{pkg.tag, pkg.commit, "latest"} {
+		t.Run(ref, func(t *testing.T) {
+			p := newJourneyProject(t, github)
+			p.run(0, "init", "--agent", "codex", "--freshness", "none", "--non-interactive")
+			p.run(0, "install", pkg.source+"@"+ref)
+			lock := readProjectText(t, p.root, dependency.LockFilename)
+			writeProjectText(t, p.root, dependency.LockFilename, strings.Replace(lock, "packageVersion: 1.0.0", "packageVersion: 9.0.0", 1))
+
+			report := p.run(1, "realize").stderr
+			advice, command, found := strings.Cut(report, " `acr install")
+			if !found || !strings.Contains(advice, "restore the reviewed "+dependency.LockFilename) {
+				t.Fatal(report)
+			}
+			if ref != "latest" {
+				if !strings.Contains(advice, "remove the "+cli.DiagnosticToken(pkg.source)+" row") {
+					t.Fatal(report)
+				}
+				state := loadJourneyState(t, p)
+				state.Lock.Dependencies = nil
+				if err := dependency.WriteState(p.root, state); err != nil {
+					t.Fatal(err)
+				}
+			}
+			command, _, _ = strings.Cut(command, "`")
+			if output, code := runPrintedRepair(t, p.composedClient(), "acr install"+command); code != 0 {
+				t.Fatal(output)
+			}
+			if got := journeyLock(t, loadJourneyState(t, p), pkg.source); got.PackageVersion != pkg.version || got.Requested != ref {
+				t.Fatalf("repaired lock = %+v", got)
+			}
+		})
+	}
+}
