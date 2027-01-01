@@ -76,6 +76,27 @@ func TestReceiptsNamePackageVersionAndDestination(t *testing.T) {
 		t.Errorf("repeated install should say once that it is current:\n%s", repeated)
 	}
 
+	// Restoring a deleted output is work, whether the package owns the file
+	// alone or shares it with the project's instructions.
+	for _, deleted := range []string{skill + "/SKILL.md", "CLAUDE.md"} {
+		if err := os.Remove(project.path(deleted)); err != nil {
+			t.Fatal(err)
+		}
+		before := project.snapshot()
+		preview := project.run(0, "install", v1.source, "--dry-run", "--non-interactive").output()
+		if !strings.HasPrefix(preview, "Would install github:example/alpha v1.0.0 (tracks latest).") {
+			t.Errorf("preview of restoring %s:\n%s", deleted, preview)
+		}
+		project.assertUnchanged(before, "install preview")
+		restored := project.run(0, "install", v1.source, "--non-interactive").output()
+		if !strings.HasPrefix(restored, "Installed github:example/alpha v1.0.0 (tracks latest).") {
+			t.Errorf("install that restored %s:\n%s", deleted, restored)
+		}
+		if _, err := os.Stat(project.path(deleted)); err != nil {
+			t.Errorf("install did not restore %s: %v", deleted, err)
+		}
+	}
+
 	github.SeedRelease(v2.fullName, v2.tag, v2.commit, v2.archive)
 	updated := project.run(0, "update", "--non-interactive").output()
 	if !strings.Contains(updated, "github:example/alpha v1.0.0 -> v2.0.0") || destinationLine(t, updated) == "" {
@@ -103,6 +124,12 @@ func TestInstallAfterLockOnlyBumpSaysInstalled(t *testing.T) {
 	if locked := project.run(0, "install", v1.source, "--lock-only", "--non-interactive").output(); !strings.Contains(locked, "v2.0.0") {
 		t.Fatalf("lock-only install did not move the lock:\n%s", locked)
 	}
+	before := project.snapshot()
+	preview := project.run(0, "install", v1.source, "--dry-run", "--non-interactive").output()
+	if !strings.HasPrefix(preview, "Would install github:example/alpha v2.0.0 (tracks latest).") {
+		t.Errorf("preview of installing v2's files:\n%s", preview)
+	}
+	project.assertUnchanged(before, "install preview")
 	installed := project.run(0, "install", v1.source, "--non-interactive").output()
 	if !strings.HasPrefix(installed, "Installed github:example/alpha v2.0.0 (tracks latest).") || destinationLine(t, installed) == "" {
 		t.Errorf("install that wrote v2's files:\n%s", installed)

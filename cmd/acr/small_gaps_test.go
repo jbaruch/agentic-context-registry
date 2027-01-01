@@ -1,6 +1,8 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -49,6 +51,19 @@ func TestUninstallNamesInstalledSources(t *testing.T) {
 		}
 	}
 	project.assertUnchanged(before, "uninstall refusals")
+}
+
+func TestUninstallReportsUnreadableProject(t *testing.T) {
+	project := newJourneyProject(t, nil)
+	if err := os.WriteFile(filepath.Join(project.root, "agents.yaml"), []byte("agents: ["), 0644); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"uninstall", "--dry-run"}, {"uninstall", "--dry-run", "--json"}} {
+		refusal := project.run(cli.ExitUsage, args...).stderr
+		if !strings.Contains(refusal, "load agents.yaml") || !strings.Contains(refusal, "fix or remove the invalid project file and retry") || !strings.Contains(refusal, "usage: acr uninstall SOURCE") {
+			t.Fatalf("%v refusal = %q", args, refusal)
+		}
+	}
 }
 
 // A malformed source is one line, and the local-directory hint is part of it.

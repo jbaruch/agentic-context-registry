@@ -457,7 +457,7 @@ func (application *Application) unselectedNotices(ctx context.Context, projectDi
 		if output == cli.OutputJSON {
 			args = append(args, "--json")
 		}
-		return []cli.Notice{{Code: "installed_agent_not_selected", Message: line + " To see which can be added, run " + cli.ProjectCommand(root, args...) + "."}}
+		return []cli.Notice{{Code: "installed_agent_not_selected", Message: line + " To see which can be added, run " + cli.ProjectCommand(root, args...)}}
 	}
 	// --agent replaces the selection, so keep every stored agent in the suggestion.
 	layout := projectLayout(ctx, projectDirectory, stored, contents, pkg)

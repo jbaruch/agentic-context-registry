@@ -268,7 +268,7 @@ func (application *Application) resolveThenRealize(ctx context.Context, invocati
 	result.PackageContents = realized.PackageContents
 	result.Value = resolvedRealization{ChangeResult: change, Realization: realized}
 	if invocation.Command != cli.CommandUpdate || mode != realize.ModeApply || realized.RolledBack || changes != 0 {
-		receipt := change.Receipt(invocation, &realized.Plan.NextLedger)
+		receipt := change.Receipt(invocation, &realized.Plan)
 		if strings.HasPrefix(receipt, "Already ") && !realized.RolledBack && changes == 0 {
 			// The receipt already says nothing changed; keep only other details.
 			_, rest, _ := strings.Cut(result.Message, "\n")
@@ -363,9 +363,12 @@ func afterResolveError(ctx context.Context, err error, invocation cli.Invocation
 // the check stays operational, as a source read from stored state does.
 func (application *Application) uninstall(ctx context.Context, invocation cli.Invocation) (cli.Result, error) {
 	if invocation.Source == "" {
-		return cli.Result{}, &cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Actionable: true,
-			Message:     "usage: " + cli.UsageLine(cli.CommandUninstall) + installedSources(invocation.ProjectDirectory, "\n"),
-			TextMessage: uninstallCommands(ctx, invocation.ProjectDirectory)}
+		refusal := &cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Message: "usage: " + cli.UsageLine(cli.CommandUninstall)}
+		refusal = withInstalledSources(refusal, invocation.ProjectDirectory, "\n")
+		if commands := uninstallCommands(ctx, invocation.ProjectDirectory); commands != "" {
+			refusal.TextMessage = commands
+		}
+		return cli.Result{}, refusal
 	}
 	if _, err := dependency.SourceScheme(invocation.Source); err != nil {
 		var invalid *dependency.SourceSchemeError
@@ -384,11 +387,13 @@ func (application *Application) uninstall(ctx context.Context, invocation cli.In
 		failure := uninstallError(ctx, err, invocation)
 		var undeclared *cli.Error
 		if errors.As(failure, &undeclared) && undeclared.Code == cli.CodeDependencyNotDeclared {
-			undeclared.Actionable = true
-			undeclared.Message += installedSources(invocation.ProjectDirectory, ". ")
 			// The commands replace the advice to list the dependencies.
 			cause, _, _ := strings.Cut(undeclared.TextMessage, "\n")
-			undeclared.TextMessage = cause + "\n" + uninstallCommands(ctx, invocation.ProjectDirectory)
+			undeclared = withInstalledSources(undeclared, invocation.ProjectDirectory, ". ")
+			if commands := uninstallCommands(ctx, invocation.ProjectDirectory); commands != "" {
+				undeclared.TextMessage = cause + "\n" + commands
+			}
+			return cli.Result{}, undeclared
 		}
 		return cli.Result{}, failure
 	}
@@ -400,28 +405,48 @@ func (application *Application) uninstall(ctx context.Context, invocation cli.In
 	}, nil
 }
 
+func withInstalledSources(refusal *cli.Error, project, separator string) *cli.Error {
+	summary, err := installedSources(project)
+	text := summary
+	if err != nil {
+		summary = diagnostic.Escape(err.Error())
+		text = diagnostic.AdviceText(err)
+		if text == "" {
+			text = summary
+		}
+	}
+	if refusal.TextMessage == "" {
+		refusal.TextMessage = refusal.Message
+	}
+	refusal.TextMessage += "\n" + text
+	refusal.Message += separator + summary
+	refusal.Actionable = true
+	return refusal
+}
+
 // installedSources lists what uninstall can remove, so a wrong or missing
 // SOURCE leads to the right one.
-func installedSources(project, separator string) string {
+func installedSources(project string) (string, error) {
 	state, err := dependency.LoadState(project)
 	if err != nil {
-		return ""
+		return "", err
 	}
 	if len(state.Project.Dependencies) == 0 {
-		return separator + "No dependencies are installed."
+		return "No dependencies are installed.", nil
 	}
 	sources := make([]string, 0, len(state.Project.Dependencies))
 	for _, declaration := range state.Project.Dependencies {
 		sources = append(sources, diagnostic.Escape(declaration.Source))
 	}
-	return separator + "Installed: " + strings.Join(sources, ", ") + "."
+	return "Installed: " + strings.Join(sources, ", ") + ".", nil
 }
 
-// uninstallCommands names each installed package as the command that removes it.
+// uninstallCommands names each installed package as the command that removes
+// it. It is empty when the project state cannot be read.
 func uninstallCommands(ctx context.Context, project string) string {
 	state, err := dependency.LoadState(project)
 	if err != nil {
-		return "usage: " + cli.UsageLine(cli.CommandUninstall)
+		return ""
 	}
 	if len(state.Project.Dependencies) == 0 {
 		return "No dependencies are installed."
