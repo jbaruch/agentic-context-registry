@@ -126,7 +126,8 @@ func (p *TerminalPrompter) selectKeys(q Question, size func() unix.Winsize, read
 		}
 		active := window.Row > 0 && window == size()
 		if key == 27 && err == nil && active {
-			if prefix, e := read(); e == nil && (prefix == '[' || prefix == 'O') {
+			var prefix byte
+			if prefix, err = read(); err == nil && (prefix == '[' || prefix == 'O') {
 				key, err = read()
 			}
 		}
