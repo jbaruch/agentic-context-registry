@@ -786,12 +786,13 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		// Check and the first realization say once how to see updates the
 		// selected agents cannot show at session start. Init says it before
 		// saving the selection; install says it after its dependency step.
+		// JSON names each skipped hook on every run.
 		advised := invocation
 		if install, ok := ctx.Value(installCompilerKey{}).(cli.Invocation); advised == nil && ok && install.Command == cli.CommandInstall {
 			advised = &install
 		}
 		setup := mode == realize.ModeApply && (len(committed.Targets) == 0 || advised != nil && (advised.ChooseInstallSetup != nil || advised.AddingInstallAgents))
-		if advised != nil && policy != freshness.PolicyNone && !cli.IsInit(ctx) && (command == cli.CommandCheck || setup) {
+		if advised != nil && policy != freshness.PolicyNone && !cli.IsInit(ctx) && (command == cli.CommandCheck || setup || advised.Output == cli.OutputJSON) {
 			notices = freshnessAdvice(ctx, *advised, notices, agentIDs, copilotHookLayout)
 		}
 	}

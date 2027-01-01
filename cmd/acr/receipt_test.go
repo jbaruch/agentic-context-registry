@@ -394,3 +394,18 @@ func TestBareUninstallPrintsRemovalCommands(t *testing.T) {
 		t.Errorf("printed command did not remove the package:\n%s", removed)
 	}
 }
+
+// JSON consumers see Copilot's unverified session-start delivery on every
+// realization, not only the first.
+func TestRealizeJSONKeepsCopilotHookNotice(t *testing.T) {
+	project := newJourneyProject(t, newJourneyGitHub(t))
+	if out, err := exec.Command("git", "-C", project.root, "init", "-q").CombinedOutput(); err != nil {
+		t.Fatalf("git init: %s: %v", out, err)
+	}
+	project.run(0, "init", "--agent", "claude-code", "--agent", "copilot", "--freshness", "outdated", "--non-interactive")
+	for _, args := range [][]string{{"realize", "--json"}, {"realize", "--json"}, {"realize", "--dry-run", "--json"}} {
+		if out := project.run(0, args...); !strings.Contains(out.stdout+out.stderr, "Copilot skipped") {
+			t.Errorf("%q dropped Copilot's notice:\n%s\n%s", args, out.stdout, out.stderr)
+		}
+	}
+}
