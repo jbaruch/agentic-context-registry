@@ -46,10 +46,7 @@ Selected agents in agents.yaml with freshness none:
 antigravity, claude-code
 To load the locked plugins, run acr realize --project '<project>'
 stderr
-Antigravity needs shared skills. Enable sharedSkills and make plugin skills available to agents that read .agents/skills?
-  1) No, keep skills private [selected]
-  2) Yes, enable shared skills
-Answer with a number or a name, or press Enter to accept the selection, or type cancel to stop: shared_skills_enabled: Enabled shared skills in agents.yaml for Antigravity.
+shared_skills_enabled: Enabled shared skills in agents.yaml for Antigravity.
 
 realize with host
 $ acr realize

@@ -848,7 +848,7 @@ func TestPickerShrink(t *testing.T) {
 
 // Exercise the same terminal EOF at each caller's confirmation boundary.
 func TestConfirmationEOF(t *testing.T) {
-	for _, question := range []string{"agents", "freshness", "add", "policy", "sharing", "selection-conflict", "downgrade"} {
+	for _, question := range []string{"agents", "freshness", "add", "policy", "selection-conflict", "downgrade"} {
 		t.Run(question, func(t *testing.T) {
 			var input io.Reader = strings.NewReader("")
 			if question == "agents" {
@@ -874,8 +874,6 @@ func TestConfirmationEOF(t *testing.T) {
 				_, err = app.initialize(ctx, inv)
 			case "add", "policy":
 				_, err = app.confirmInstall(ctx, inv, "Change settings?", []string{"cursor"}, []string{"codex", "cursor"}, question == "add")
-			case "sharing":
-				err = app.confirmSharing(ctx)
 			case "downgrade":
 				_, err = app.chooseDowngrade(ctx, inv)
 			default:

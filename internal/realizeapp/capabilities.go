@@ -17,12 +17,6 @@ import (
 )
 
 type selectionChoiceKey struct{}
-type sharingConfirmationKey struct{}
-
-func WithSharingConfirmation(ctx context.Context, confirm func(context.Context) error) context.Context {
-	return context.WithValue(ctx, sharingConfirmationKey{}, confirm)
-}
-
 type initMigrationKey struct{}
 
 type initMigration struct {
@@ -87,16 +81,6 @@ func checkProjectCapabilities(ctx context.Context, root *os.Root, project *depen
 	}
 	if project.SharedSkills {
 		project.SchemaVersion = max(project.SchemaVersion, dependency.SharedSkillsSchemaVersion)
-		if !originalSharing {
-			if confirm, _ := ctx.Value(sharingConfirmationKey{}).(func(context.Context) error); confirm != nil {
-				return confirm(ctx)
-			}
-			recovery := cli.SetupRecoveryCommand(ctx, project.Agents, true)
-			if retry := cli.AfterSetupCommand(ctx, command); retry != "" {
-				recovery += "\nThen retry: " + retry
-			}
-			return &cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Actionable: true, Message: "Antigravity needs sharedSkills enabled to load plugin skills. Nothing was written. To share plugin skills with agents that read .agents/skills, run\n" + recovery}
-		}
 	}
 	return nil
 }

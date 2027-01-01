@@ -118,21 +118,3 @@ func (application *Application) checkInstallSetup(ctx context.Context, invocatio
 	}
 	return &cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Actionable: true, Message: message}
 }
-
-func (application *Application) confirmSharing(ctx context.Context) error {
-	answer, err := application.prompter.Ask(ctx, Question{
-		ID: "shared-skills", Kind: QuestionSingleChoice, Cancel: "no",
-		Prompt: "Antigravity needs shared skills. Enable sharedSkills and make plugin skills available to agents that read .agents/skills?",
-		Options: []Option{
-			{Value: "no", Label: "No, keep skills private", Selected: true},
-			{Value: "yes", Label: "Yes, enable shared skills"},
-		},
-	})
-	if err != nil {
-		return err
-	}
-	if answer.Cancelled || !slices.Equal(answer.Values, []string{"yes"}) {
-		return &cli.Error{ExitCode: cli.ExitUsage, Code: "setup_cancelled", Actionable: true, Message: "Shared skills remain disabled. Nothing was written."}
-	}
-	return nil
-}

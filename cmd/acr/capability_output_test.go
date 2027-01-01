@@ -108,7 +108,7 @@ func TestInstallCapabilityOutput(t *testing.T) {
 				selectAgents("antigravity")
 				reverify2Put(t, p.root, "AGENTS.md", "Project instructions.\n", 0644)
 				reverify2Put(t, p.root, "CLAUDE.md", "@AGENTS.md\n", 0644)
-				run("Claude with import", "yes\n", 0, "init", "--agent", "antigravity", "--agent", "claude-code")
+				run("Claude with import", "", 0, "init", "--agent", "antigravity", "--agent", "claude-code")
 				run("realize with host", "", 0, "realize")
 			case "host-recovery":
 				lock("coding-policy")
