@@ -11,6 +11,14 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
 )
 
+// agentFileChange reports an operation that writes or removes a file agents
+// read. The git exclude and ACR's own state files are not package content.
+func agentFileChange(operation realize.Operation) bool {
+	path := operation.Path
+	return operation.Kind != realize.OperationPreserve && path != dependency.ProjectFilename && path != dependency.LockFilename &&
+		!strings.HasPrefix(path, ".git/") && !strings.HasPrefix(path, ".agents/.")
+}
+
 // receiptItem collapses a path to the item the receipt counts: a skill folder
 // or the file itself.
 func receiptItem(path string) string {
@@ -45,7 +53,7 @@ func splitRemoved(plan realize.Plan) (written, removed, kept []realize.Operation
 
 // keptLine names tracked files that a removal left on disk.
 func keptLine(kept []realize.Operation, dryRun bool) string {
-	destinations := receiptDestinations(kept)
+	destinations := receiptDestinations("", kept)
 	if destinations == "" {
 		return ""
 	}
@@ -57,14 +65,14 @@ func keptLine(kept []realize.Operation, dryRun bool) string {
 }
 
 // receiptDestinations names the places operations touch: an item count per agent folder
-// and each root file by name, wrapped to 80 columns. A skill is one item, and
-// a file several packages share is named once.
-func receiptDestinations(operations []realize.Operation) string {
+// and each root file by name after prefix, wrapped to 80 columns. A skill is
+// one item, and a file several packages share is named once. It is empty when
+// operations touch no agent file.
+func receiptDestinations(prefix string, operations []realize.Operation) string {
 	items := map[string]bool{}
 	for _, operation := range operations {
-		// The git exclude and ACR's own state files are not package content.
 		path := operation.Path
-		if operation.Kind == realize.OperationPreserve || path == dependency.ProjectFilename || path == dependency.LockFilename || strings.HasPrefix(path, ".git/") || strings.HasPrefix(path, ".agents/.") {
+		if !agentFileChange(operation) {
 			continue
 		}
 		items[receiptItem(path)] = true
@@ -77,7 +85,10 @@ func receiptDestinations(operations []realize.Operation) string {
 		}
 		counts[diagnostic.Escape(folder)]++
 	}
-	text, width := "", 0
+	if len(counts) == 0 {
+		return ""
+	}
+	text, width := prefix, len(prefix)
 	for i, name := range slices.Sorted(maps.Keys(counts)) {
 		if strings.HasSuffix(name, "/") {
 			unit := "items"

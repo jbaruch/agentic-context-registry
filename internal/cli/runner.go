@@ -133,7 +133,13 @@ func (r *Runner) Run(ctx context.Context, args []string) int {
 		return diagnosticWriteFailure(err)
 	}
 	if err != nil {
-		return r.renderApplicationError(string(command), jsonOutput, result, installSourceError(invocation, err))
+		failure := installSourceError(invocation, err)
+		if retry := errorRecoveryCommand(err, invocation.ProjectDirectory, invocation.Agents); retry != "" {
+			failure.TextMessage = failure.humanMessage() + "\n" + diagnostic.Escape(retry)
+			failure.Message += "; " + retry
+			failure.recovery = false
+		}
+		return r.renderApplicationError(string(command), jsonOutput, result, failure)
 	}
 	exitCode := result.ExitCode
 	if exitCode != ExitSuccess && !isFailureExitCode(exitCode) {

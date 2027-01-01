@@ -29,7 +29,8 @@ func NewApplication(github dependency.GitHub) *Application {
 	return &Application{service: NewService(resolver), fallback: dependency.NewApplicationWithPreflight(github, checkProjectCapabilities)}
 }
 
-func capabilityError(ctx context.Context, err *adapter.UnsupportedError, command cli.Command, untouched bool) *cli.Error {
+// agents is the invocation's --agent list, kept when check names its realize retry.
+func capabilityError(ctx context.Context, err *adapter.UnsupportedError, command cli.Command, agents []string, untouched bool) *cli.Error {
 	combinations := slices.Clone(err.Combinations)
 	for i := range combinations {
 		if combinations[i].Code == "" {
@@ -38,9 +39,15 @@ func capabilityError(ctx context.Context, err *adapter.UnsupportedError, command
 	}
 	message := err.TextMessage()
 	if untouched {
+		// Check refuses as realize does, so it names the realize retry.
 		retry := ""
-		if len(err.Choices) > 0 {
+		switch {
+		case len(err.Choices) > 0 && command == cli.CommandCheck:
+			retry = cli.AfterSetupCommand(ctx, cli.CommandRealize)
+		case len(err.Choices) > 0:
 			retry = cli.AfterSetupCommand(ctx, command)
+		case command == cli.CommandCheck:
+			retry = cli.RecoveryCommand(ctx, cli.CommandRealize, agents)
 		}
 		completesCommand := strings.HasSuffix(message, "run "+retry)
 		message += "\nNothing was written."
@@ -55,6 +62,14 @@ func capabilityError(ctx context.Context, err *adapter.UnsupportedError, command
 		exit, code = cli.ExitOperational, "realization_failed"
 	}
 	return &cli.Error{ExitCode: exit, Code: code, Message: message, Combinations: combinations, Actionable: true, Cause: err}
+}
+
+// invocationAgents is the --agent list, or nil so a recovery command omits it.
+func invocationAgents(invocation cli.Invocation) []string {
+	if len(invocation.Agents) == 0 {
+		return nil
+	}
+	return invocation.Agents
 }
 
 // NewWindowsApplication admits only the native Codex project journey, without
@@ -85,7 +100,7 @@ func NewWindowsApplication(github dependency.GitHub) cli.Application {
 func checkWindowsSource(invocation cli.Invocation) error {
 	scheme, err := dependency.SourceScheme(invocation.Source)
 	if err != nil || scheme != dependency.SchemeGitHub || invocation.LocalPath != "" || invocation.Reconcile ||
-		len(invocation.Agents) != 0 || invocation.SharedSkills || invocation.FreshnessExplicit || invocation.IfMissing || invocation.Downgrade != cli.DowngradeUnset {
+		len(invocation.Agents) != 0 || invocation.FreshnessExplicit || invocation.IfMissing || invocation.Downgrade != cli.DowngradeUnset {
 		return dependency.WindowsProjectRefusal("Windows install and uninstall require an explicit remote GitHub source and an existing Codex configuration\nsetup and pinning options are not available")
 	}
 	return nil
@@ -93,6 +108,7 @@ func checkWindowsSource(invocation cli.Invocation) error {
 
 // Execute dispatches realization and dependency commands.
 func (application *Application) Execute(ctx context.Context, invocation cli.Invocation) (cli.Result, error) {
+	ctx = adapter.WithSkillSettings(ctx)
 	var mode realize.Mode
 	switch invocation.Command {
 	case cli.CommandRealize:
@@ -124,7 +140,7 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 			if errors.As(err, &scoped) {
 				return cli.Result{}, err
 			}
-			return cli.Result{}, realizationError(ctx, err, invocation.Command)
+			return cli.Result{}, realizationError(ctx, err, invocation)
 		}
 		return cli.Result{Message: message, Value: map[string]string{"message": message}}, nil
 	case cli.CommandReconcileExclusion:
@@ -133,7 +149,7 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 		if err == realize.ErrNoPendingExclusion {
 			message = "There is no pending recovery record here. Nothing was written. Retry the original ACR command."
 		} else if err != nil {
-			return cli.Result{}, realizationError(ctx, err, invocation.Command)
+			return cli.Result{}, realizationError(ctx, err, invocation)
 		}
 		return cli.Result{Message: message, Value: map[string]string{"message": message}}, nil
 	default:
@@ -152,7 +168,7 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 				})
 			}
 		}
-		failure := realizationError(ctx, err, invocation.Command)
+		failure := realizationError(ctx, err, invocation)
 		var scoped *cli.Error
 		if result.dependencyRecovery != "" && errors.As(failure, &scoped) {
 			scoped.TextMessage = scoped.Code + ": " + result.dependencyRecovery
@@ -164,7 +180,7 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 	if result.RolledBack {
 		message = rollbackMessage + "\n" + message
 	}
-	return cli.Result{Message: message, Value: result, PackageContents: result.PackageContents, Notices: realizationNotices(invocation, result.Notices, mode == realize.ModeApply && !result.Plan.HasChanges())}, nil
+	return cli.Result{Message: message, Value: result, PackageContents: result.PackageContents, Notices: realizationNotices(invocation, result.Notices, mode == realize.ModeApply && !result.Plan.HasChanges(), mode == realize.ModeApply && (cli.IsInit(ctx) || result.first))}, nil
 }
 
 // resolveThenRealize runs the dependency step, which writes agents.yaml and
@@ -202,7 +218,7 @@ func (application *Application) resolveThenRealize(ctx context.Context, invocati
 	}
 	// An unchanged update can configure the live selection with the native
 	// files in one transaction, after any interrupted transaction recovers.
-	configureUpdate := invocation.Command == cli.CommandUpdate && !change.Changed && !state.Project.SharedSkills && slices.Contains(state.Project.Agents, "antigravity")
+	configureUpdate := invocation.Command == cli.CommandUpdate && !change.Changed && (state.Project.SharedSkills || slices.Contains(state.Project.Agents, "antigravity"))
 	if configureUpdate {
 		realized, err = application.service.run(ctx, invocation.ProjectDirectory, nil, mode, false, !invocation.DryRun, &change, &invocation)
 	} else if invocation.DryRun {
@@ -233,26 +249,34 @@ func (application *Application) resolveThenRealize(ctx context.Context, invocati
 	}
 	changes := changeCount(realized.Plan)
 	written, removed, kept := splitRemoved(realized.Plan)
-	if destinations := receiptDestinations(written); destinations != "" {
+	if destinations := receiptDestinations("", written); destinations != "" {
 		message += "\n" + destinations
 	}
-	if destinations := receiptDestinations(removed); destinations != "" {
-		verb := "Removed: "
-		if invocation.DryRun {
-			verb = "Would remove: "
-		}
-		message += "\n" + verb + destinations
+	verb := "Removed: "
+	if invocation.DryRun {
+		verb = "Would remove: "
+	}
+	if destinations := receiptDestinations(verb, removed); destinations != "" {
+		message += "\n" + destinations
 	}
 	message += keptLine(kept, invocation.DryRun)
 	if realized.RolledBack {
 		message = "Rolled back the interrupted transaction.\n" + message
 	}
-	result.Notices = mergeNotices(result.Notices, realizationNotices(invocation, realized.Notices, mode == realize.ModeApply && !change.Changed && !realized.Plan.HasChanges()))
+	result.Notices = mergeNotices(result.Notices, realizationNotices(invocation, realized.Notices, mode == realize.ModeApply && !change.Changed && !realized.Plan.HasChanges(), invocation.ChooseInstallSetup != nil || invocation.AddingInstallAgents || realized.first))
 	realized.Notices = nil
 	result.PackageContents = realized.PackageContents
 	result.Value = resolvedRealization{ChangeResult: change, Realization: realized}
 	if invocation.Command != cli.CommandUpdate || mode != realize.ModeApply || realized.RolledBack || changes != 0 {
-		if receipt := change.Receipt(invocation, &realized.Plan); receipt != "" {
+		receipt := change.Receipt(invocation, &realized.Plan)
+		if strings.HasPrefix(receipt, "Already ") && !realized.RolledBack && changes == 0 {
+			// The receipt already says nothing changed; keep only other details.
+			_, rest, _ := strings.Cut(result.Message, "\n")
+			rest = strings.TrimPrefix(strings.TrimPrefix(rest, dependency.CurrentStateLine), "\n")
+			result.Message = strings.TrimSuffix(receipt+"\n"+rest, "\n")
+			return result, nil
+		}
+		if receipt != "" {
 			// Locked earlier, but this run put the package's files in place.
 			_, rest, _ := strings.Cut(result.Message, "\n")
 			result.Message = receipt + "\n" + rest
@@ -291,7 +315,7 @@ func afterResolveError(ctx context.Context, err error, invocation cli.Invocation
 		return duplicate
 	}
 	failure := cli.Error{ExitCode: cli.ExitOperational, Code: "realization_failed", Message: err.Error(), Cause: err}
-	if classified := (*cli.Error)(nil); errors.As(realizationError(ctx, err, invocation.Command), &classified) {
+	if classified := (*cli.Error)(nil); errors.As(realizationError(ctx, err, invocation), &classified) {
 		failure = *classified
 	}
 	var conflicts *realize.ConflictError
@@ -340,14 +364,18 @@ func afterResolveError(ctx context.Context, err error, invocation cli.Invocation
 func (application *Application) uninstall(ctx context.Context, invocation cli.Invocation) (cli.Result, error) {
 	if invocation.Source == "" {
 		refusal := &cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Message: "usage: " + cli.UsageLine(cli.CommandUninstall)}
-		return cli.Result{}, withInstalledSources(refusal, invocation.ProjectDirectory, "\n")
+		refusal = withInstalledSources(refusal, invocation.ProjectDirectory, "\n")
+		if commands := uninstallCommands(ctx, invocation.ProjectDirectory); commands != "" {
+			refusal.TextMessage = commands
+		}
+		return cli.Result{}, refusal
 	}
 	if _, err := dependency.SourceScheme(invocation.Source); err != nil {
 		var invalid *dependency.SourceSchemeError
 		if errors.As(err, &invalid) {
 			return cli.Result{}, &cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Message: invalid.Error(), Actionable: true, Cause: err}
 		}
-		return cli.Result{}, realizationError(ctx, err, cli.CommandUninstall)
+		return cli.Result{}, realizationError(ctx, err, invocation)
 	}
 	result, err := application.service.uninstall(ctx, invocation.ProjectDirectory, invocation.Source, invocation.DryRun, invocation.LockOnly)
 	if err != nil {
@@ -356,10 +384,16 @@ func (application *Application) uninstall(ctx context.Context, invocation cli.In
 				ExitCode: cli.ExitOperational, Code: "realization_failed", Message: err.Error(), Cause: err,
 			})
 		}
-		failure := uninstallError(ctx, err)
+		failure := uninstallError(ctx, err, invocation)
 		var undeclared *cli.Error
 		if errors.As(failure, &undeclared) && undeclared.Code == cli.CodeDependencyNotDeclared {
-			return cli.Result{}, withInstalledSources(undeclared, invocation.ProjectDirectory, ". ")
+			// The commands replace the advice to list the dependencies.
+			cause, _, _ := strings.Cut(undeclared.TextMessage, "\n")
+			undeclared = withInstalledSources(undeclared, invocation.ProjectDirectory, ". ")
+			if commands := uninstallCommands(ctx, invocation.ProjectDirectory); commands != "" {
+				undeclared.TextMessage = cause + "\n" + commands
+			}
+			return cli.Result{}, undeclared
 		}
 		return cli.Result{}, failure
 	}
@@ -367,7 +401,7 @@ func (application *Application) uninstall(ctx context.Context, invocation cli.In
 		PackageContents: result.contents,
 		Message:         uninstallMessage(result, invocation.DryRun, invocation.LockOnly),
 		Value:           result,
-		Notices:         realizationNotices(invocation, result.Notices, false),
+		Notices:         realizationNotices(invocation, result.Notices, false, false),
 	}, nil
 }
 
@@ -407,7 +441,24 @@ func installedSources(project string) (string, error) {
 	return "Installed: " + strings.Join(sources, ", ") + ".", nil
 }
 
-func uninstallError(ctx context.Context, err error) error {
+// uninstallCommands names each installed package as the command that removes
+// it. It is empty when the project state cannot be read.
+func uninstallCommands(ctx context.Context, project string) string {
+	state, err := dependency.LoadState(project)
+	if err != nil {
+		return ""
+	}
+	if len(state.Project.Dependencies) == 0 {
+		return "No dependencies are installed."
+	}
+	lines := []string{"Name the package to remove:"}
+	for _, declaration := range state.Project.Dependencies {
+		lines = append(lines, cli.ProjectCommand(cli.RecoveryProject(ctx, ""), "acr", "uninstall", declaration.Source))
+	}
+	return strings.Join(lines, "\n")
+}
+
+func uninstallError(ctx context.Context, err error, invocation cli.Invocation) error {
 	if notDeclared := dependency.NotDeclaredCLIError(cli.RecoveryProject(ctx, ""), err); notDeclared != nil {
 		return notDeclared
 	}
@@ -415,7 +466,7 @@ func uninstallError(ctx context.Context, err error) error {
 	if errors.As(err, &remaining) {
 		return &cli.Error{ExitCode: cli.ExitOperational, Code: "remaining_packages_unavailable", Message: err.Error(), TextMessage: remaining.TextMessage(), Actionable: true, Cause: err}
 	}
-	return realizationError(ctx, err, cli.CommandUninstall)
+	return realizationError(ctx, err, invocation)
 }
 
 // uninstallMessage names the removed release, the agents it covered and where
@@ -446,17 +497,24 @@ func uninstallMessage(result UninstallResult, dryRun, lockOnly bool) string {
 	}
 	message += "."
 	written, gone, kept := splitRemoved(result.Plan)
-	if destinations := receiptDestinations(append(written, gone...)); destinations != "" {
+	if destinations := receiptDestinations(verb+" from: ", append(written, gone...)); destinations != "" {
 		message += "\n" + destinations
 	}
 	return message + keptLine(kept, dryRun)
 }
 
-func realizationNotices(invocation cli.Invocation, notices []adapter.Notice, unchangedApply bool) []cli.Notice {
+// realizationNotices converts realization notices for output. A missing
+// session-start update check is said in text only when setup chose the
+// selection or this is the project's first realization (setup is true);
+// JSON always carries it.
+func realizationNotices(invocation cli.Invocation, notices []adapter.Notice, unchangedApply, setup bool) []cli.Notice {
 	result := make([]cli.Notice, 0, len(notices))
 	session := invocation.SessionMaintenance()
 	for _, notice := range notices {
 		if unchangedApply && invocation.Output != cli.OutputJSON && notice.Code == adapter.CodeHookSkipped {
+			continue
+		}
+		if !setup && invocation.Output != cli.OutputJSON && notice.Code == adapter.CodeHookSkipped && freshness.RoutineRealizationNotice(notice) {
 			continue
 		}
 		if session && freshness.RoutineRealizationNotice(notice) {
@@ -489,7 +547,8 @@ func duplicateConfigRefusal(ctx context.Context, err error, retry cli.Command, s
 		"%s\n%s %s %s", err.Error(), status, remedy, cli.RecoveryCommand(ctx, retry, nil))
 }
 
-func realizationError(ctx context.Context, err error, command cli.Command) error {
+func realizationError(ctx context.Context, err error, invocation cli.Invocation) error {
+	command := invocation.Command
 	var usage *cli.Error
 	if errors.As(err, &usage) && (usage.Code == "usage" || usage.Code == "setup_cancelled" || usage.Code == "not_implemented" || usage.Code == adapter.CodeUnsupportedAdapterCapability || usage.Code == "realization_conflict" || usage.Code == "realization_failed") {
 		return usage
@@ -512,11 +571,12 @@ func realizationError(ctx context.Context, err error, command cli.Command) error
 	}
 	var changes *realize.ChangesError
 	if errors.As(err, &changes) {
-		return &cli.Error{ExitCode: cli.ExitChanges, Code: "realization_changes", TextMessage: diagnostic.AdviceText(err), Message: err.Error(), Cause: err}
+		retry := cli.RecoveryCommand(ctx, cli.CommandRealize, invocationAgents(invocation))
+		return &cli.Error{ExitCode: cli.ExitChanges, Code: "realization_changes", TextMessage: diagnostic.AdviceText(err) + "\nRun " + retry + ".", Message: err.Error() + "; run " + retry, Actionable: true, Cause: err}
 	}
 	var capability *adapter.UnsupportedError
 	if errors.As(err, &capability) {
-		return capabilityError(ctx, capability, command, command == cli.CommandRealize || command == cli.CommandCheck)
+		return capabilityError(ctx, capability, command, invocationAgents(invocation), command == cli.CommandRealize || command == cli.CommandCheck)
 	}
 	var compatibility *manifest.CompatibilityError
 	if errors.As(err, &compatibility) {
@@ -573,7 +633,7 @@ func realizationError(ctx context.Context, err error, command cli.Command) error
 	var fileConflict *realize.FileTransactionConflictError
 	if errors.As(err, &engineConflict) || errors.As(err, &preserveConflict) || errors.As(err, &malformed) || errors.As(err, &duplicate) || errors.As(err, &native) || errors.As(err, &mixed) || errors.As(err, &fileConflict) {
 		// A preservation refusal with its own remedy needs no generic recovery line.
-		actionable := preserveConflict != nil && diagnostic.AdviceText(err) != ""
+		actionable := (engineConflict != nil || preserveConflict != nil) && diagnostic.AdviceText(err) != ""
 		return &cli.Error{ExitCode: cli.ExitConflict, Code: "realization_conflict", Message: err.Error(), Cause: err, Actionable: actionable}
 	}
 	failure := &cli.Error{ExitCode: cli.ExitOperational, Code: "realization_failed", Message: err.Error(), Cause: err}

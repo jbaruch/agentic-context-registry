@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 )
 
 func TestSessionStartWrapperFailsOpenAfterFreshnessFailure(t *testing.T) {
@@ -136,6 +138,9 @@ func installTestHook(t *testing.T, root, agent string, policy Policy, mode strin
 		body = bytes.Replace(body, []byte("os._exit(0)  # Never"), []byte("os.read(read, 1); os._exit(0)  # Never"), 1)
 	} else if mode != "" {
 		// Expire the check after its child signals that the handler is ready.
+		// A slow machine still reports in this session.
+		body = bytes.Replace(body, []byte("HOOK_TIMEOUT = 3"), []byte("HOOK_TIMEOUT = 60"), 1)
+		body = bytes.Replace(body, []byte("poll.poll(2000)"), []byte("poll.poll(50000)"), 1)
 		body = bytes.Replace(body, []byte("CHECK_TIMEOUT = 60"), []byte("CHECK_TIMEOUT = 0"), 1)
 		body = bytes.Replace(body, []byte("CANCEL_GRACE = 5"), []byte("CANCEL_GRACE = "+mode), 1)
 		body = bytes.Replace(body, []byte("start_new_session=True)"), []byte("start_new_session=True)\n        os.read(check.stdout.fileno(), 6)"), 1)
@@ -149,7 +154,7 @@ func installTestHook(t *testing.T, root, agent string, policy Policy, mode strin
 func session(t *testing.T, hook, acr string, policy Policy, env ...string) string {
 	t.Helper()
 	cmd := exec.Command("/bin/bash", hook, "--policy", string(policy))
-	cmd.Env = append(append(os.Environ(), "ACR_STATE_HOME="+filepath.Dir(hook), "ACR_BIN="+acr), env...)
+	cmd.Env = append(append(os.Environ(), "ACR_STATE_HOME="+filepath.Dir(hook), "GROK_HOOK_EVENT=", "ACR_BIN="+acr), env...)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
@@ -212,7 +217,7 @@ func TestSavedNoticeAndCurrentCheckReachSuccessiveSessions(t *testing.T) {
 	defer writer.Close()
 	for _, acr := range []string{child, "true"} {
 		cmd := exec.Command("/bin/bash", hook, "--policy", "install")
-		cmd.Env = append(os.Environ(), "ACR_STATE_HOME="+filepath.Dir(hook), "ACR_BIN="+acr)
+		cmd.Env = append(os.Environ(), "ACR_STATE_HOME="+filepath.Dir(hook), "GROK_HOOK_EVENT=", "ACR_BIN="+acr)
 		cmd.Stdout = writer
 		if err := cmd.Run(); err != nil {
 			t.Fatal(err)
@@ -331,7 +336,7 @@ gate = os.open("release", os.O_RDWR)
 ready = os.open("ready", os.O_RDWR)
 def session(acr):
     return subprocess.Popen(["/bin/bash", "-c", 'exec 5>&1; exec /bin/bash "$1"', "bash", hook],
-        env=dict(os.environ, ACR_STATE_HOME=root, ACR_BIN=acr),
+        env=dict(os.environ, GROK_HOOK_EVENT="", ACR_STATE_HOME=root, ACR_BIN=acr),
         stdin=subprocess.PIPE, stdout=subprocess.PIPE)
 
 def finish(proc):
@@ -472,5 +477,17 @@ func TestSessionReportsUnusableWorkerLock(t *testing.T) {
 	}
 	if out := session(t, hook, "true", PolicyOutdated); !strings.Contains(out, "Check ACR_STATE_HOME permissions") {
 		t.Fatalf("session without a worker lock: %q", out)
+	}
+}
+
+func TestRoutineSkillLayoutNotices(t *testing.T) {
+	t.Parallel()
+	for message, routine := range map[string]bool{
+		"Cursor loads package skills only from .claude/skills, which it reads while the setting is on, the default.": true,
+		"Cursor skill settings could not be determined (permission denied). Using .cursor/skills.":                   false,
+	} {
+		if got := RoutineRealizationNotice(adapter.Notice{Code: adapter.CodeSkillLayout, Message: message}); got != routine {
+			t.Errorf("routine = %t for %q", got, message)
+		}
 	}
 }

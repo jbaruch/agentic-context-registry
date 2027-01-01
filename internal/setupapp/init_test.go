@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -631,17 +632,10 @@ func TestJSONBoundaryEmitsOneEnvelopeWithoutQuestions(t *testing.T) {
 
 func TestPickerConflictPartners(t *testing.T) {
 	t.Parallel()
-	// With one other agent, shared skills can duplicate a skill tree.
-	// Cursor's rule conflict requires a third agent to supply root AGENTS.md.
-	conflicting := map[[2]string]string{
-		{"claude-code", "copilot"}: "Adding Claude Code would duplicate skills in Copilot.",
-		{"copilot", "claude-code"}: "Adding Copilot would duplicate skills in Copilot.",
-		{"claude-code", "grok"}:    "Adding Claude Code would duplicate skills in Grok.",
-		{"grok", "claude-code"}:    "Adding Grok would duplicate skills in Grok.",
-		{"cursor", "grok"}:         "Adding Cursor would duplicate skills in Grok.",
-		{"grok", "cursor"}:         "Adding Grok would duplicate skills in Grok.",
-	}
-	layout := setup.Layout{SharedSkills: true, Contents: &cli.PackageContents{Rules: true, Skills: true}}
+	// Standalone scripts are the conflict a pair can still cause: Grok and
+	// Copilot cannot load them, and Antigravity needs a producing partner.
+	const scripts = "cannot load standalone package scripts in this selection"
+	layout := setup.Layout{Contents: &cli.PackageContents{Scripts: true}}
 	for _, partner := range setup.SupportedAgents() {
 		p := &recordingPrompter{interactive: true}
 		app := installedApplication(nil, p, nil)
@@ -654,13 +648,11 @@ func TestPickerConflictPartners(t *testing.T) {
 			if option.Value == partner {
 				continue
 			}
-			if option.Value == "antigravity" && partner != "codex" && partner != "claude-code" {
-				if !strings.Contains(option.explanation, "root AGENTS.md") {
-					t.Errorf("missing Antigravity host reason beside %s: %q", partner, option.Label)
-				}
-				continue
+			want := ""
+			if option.Value == "grok" || option.Value == "copilot" ||
+				option.Value == "antigravity" && !slices.Contains([]string{"claude-code", "codex", "cursor"}, partner) {
+				want = scripts
 			}
-			want := conflicting[[2]string{option.Value, partner}]
 			if option.explanation != want {
 				t.Errorf("beside %s: %q, want %q", partner, option.Label, want)
 			}

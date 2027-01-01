@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -122,7 +123,7 @@ func journeyInitTerminalCancel(t *testing.T) int {
 	return 1
 }
 
-func TestExplicitInstallAndInitHost(t *testing.T) {
+func TestAntigravitySelectsItsOwnRuleHost(t *testing.T) {
 	for _, command := range []string{"install", "init"} {
 		t.Run(command, func(t *testing.T) {
 			github := newJourneyGitHub(t)
@@ -135,9 +136,9 @@ func TestExplicitInstallAndInitHost(t *testing.T) {
 			} else {
 				project.run(0, "install", plugin.source, "--lock-only", "--agent", "codex", "--freshness", "none", "--non-interactive")
 			}
-			result := project.runTerminal("yes\n", 0, append(args, "--agent", "codex", "--agent", "antigravity", "--freshness", "none")...)
+			result := project.runTerminal("codex\n", 0, append(args, "--agent", "antigravity", "--freshness", "none")...)
 			state := loadJourneyState(t, project)
-			if strings.Contains(result.stderr, "claude-code") || strings.Count(result.stderr, "Enabled shared skills") != 1 || !state.Project.SharedSkills || !reflect.DeepEqual(state.Project.Agents, []string{"antigravity", "codex"}) {
+			if strings.Contains(result.stderr, "Which agent") || strings.Count(result.stderr, "Enabled shared skills") != 1 || !state.Project.SharedSkills || !reflect.DeepEqual(state.Project.Agents, []string{"antigravity"}) {
 				t.Fatalf("selection: %+v\n%s", state.Project, result.stderr)
 			}
 		})
@@ -152,18 +153,98 @@ func TestInitExplainsOversizedAntigravityBeforeChoices(t *testing.T) {
 	github.SeedRelease(plugin.fullName, plugin.tag, plugin.commit, plugin.archive)
 	project := newJourneyProject(t, github)
 	project.run(0, "install", plugin.source, "--lock-only", "--agent", "codex", "--freshness", "none", "--non-interactive")
-	reverify2Put(t, project.root, "AGENTS.md", strings.Repeat("s", 12000)+"\n", 0644)
-	args := []string{"init", "--agent", "antigravity", "--agent", "cursor", "--agent", "codex", "--freshness", "none"}
+	notes := strings.Repeat("s", 12000) + "\n"
+	reverify2Put(t, project.root, "AGENTS.md", notes, 0644)
+	args := []string{"init", "--agent", "antigravity", "--agent", "cursor", "--freshness", "none"}
 	piped := project.run(4, append(args, "--non-interactive")...)
 	terminal := project.runTerminal("1\n", 0, args...)
-	// Render the same root for Codex to measure the file Antigravity would read.
-	project.run(0, "realize", "--agent", "codex")
-	size := len(readProjectFile(t, project, "AGENTS.md"))
-	want := fmt.Sprintf("Antigravity would truncate AGENTS.md (%d bytes, limit 24000 bytes).", size)
-	for _, tc := range []struct{ output, choice string }{{piped.stderr, "Remove antigravity:"}, {terminal.stderr, "Which agents should ACR keep?"}} {
+	// Measure the proposed two-agent host with notes short enough to realize.
+	probe := newJourneyProject(t, github)
+	const shortNotes = "s\n"
+	reverify2Put(t, probe.root, "AGENTS.md", shortNotes, 0644)
+	probe.run(0, "install", plugin.source, "--agent", "antigravity", "--agent", "cursor", "--freshness", "none", "--non-interactive")
+	size := len(readProjectFile(t, probe, "AGENTS.md")) + len(notes) - len(shortNotes)
+	want := fmt.Sprintf("Antigravity reads 24,000 bytes; AGENTS.md would be %d,%03d.", size/1000, size%1000)
+	for _, tc := range []struct{ output, choice string }{{piped.stderr, "Remove antigravity:"}, {terminal.stderr, "Continue without Antigravity?"}} {
 		before, _, found := strings.Cut(tc.output, tc.choice)
 		if !found || !strings.Contains(before, want) {
 			t.Errorf("missing size and limit before %s: %s", tc.choice, tc.output)
 		}
 	}
+}
+
+// An installed agent realization would refuse is not offered again.
+func TestOversizedAntigravityIsNotOfferedAgain(t *testing.T) {
+	github := newJourneyGitHub(t)
+	files := newJourneySmallPackage(t, "example/big", "1.0.0").files
+	files[1].body = strings.Repeat("r", 12000) + "\n"
+	plugin := newJourneyPackageFrom(t, "example/big", "1.0.0", files)
+	github.SeedRelease(plugin.fullName, plugin.tag, plugin.commit, plugin.archive)
+	project := newJourneyProject(t, github)
+	reverify2Put(t, project.root, "AGENTS.md", strings.Repeat("s", 12000)+"\n", 0644)
+	project.run(0, "install", plugin.source, "--agent", "codex", "--freshness", "none", "--non-interactive")
+	if err := os.MkdirAll(filepath.Join(os.Getenv("HOME"), ".gemini", "antigravity"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"check"}, {"install", "--non-interactive"}} {
+		out := project.run(0, args...)
+		if !strings.Contains(out.stderr, "Also installed here: antigravity (AGENTS.md too large).\n") || strings.Contains(out.stderr, "--agent antigravity") {
+			t.Errorf("acr %s offered a refused agent:\n%s", args[0], out.stderr)
+		}
+	}
+}
+
+// The installed-agent advisory reads no package after a command that read none.
+func TestInstalledAgentAdviceStaysOfflineAfterVerify(t *testing.T) {
+	github := newJourneyGitHub(t)
+	plugin := newJourneyPackage(t, "example/alpha", "1.0.0")
+	github.SeedRelease(plugin.fullName, plugin.tag, plugin.commit, plugin.archive)
+	project := newJourneyProject(t, github)
+	project.run(0, "install", plugin.source, "--agent", "codex", "--freshness", "none", "--non-interactive")
+	project.run(0, "realize", "--track")
+	if err := os.MkdirAll(filepath.Join(os.Getenv("HOME"), ".gemini", "antigravity"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	github.ResetRequests()
+	out := project.run(0, "verify")
+	if !strings.Contains(out.stderr, "Also installed here: antigravity. To see which can be added, run acr check") || strings.Contains(out.stderr, "acr init") {
+		t.Fatalf("verify must name the agent without an unchecked command:\n%s", out.stderr)
+	}
+	if requests := github.Requests(); len(requests) != 0 {
+		t.Fatalf("verify reached the network: %v", requests)
+	}
+}
+
+// Accepting "Continue without Antigravity" at a terminal during realize
+// realizes the remaining agents and removes Antigravity from agents.yaml.
+func TestRealizeContinuesWithoutAntigravityAtTerminal(t *testing.T) {
+	github := newJourneyGitHub(t)
+	files := newJourneySmallPackage(t, "example/big", "1.0.0").files
+	files[1].body = strings.Repeat("r", 12000) + "\n"
+	plugin := newJourneyPackageFrom(t, "example/big", "1.0.0", files)
+	github.SeedRelease(plugin.fullName, plugin.tag, plugin.commit, plugin.archive)
+	project := newJourneyProject(t, github)
+	reverify2Put(t, project.root, "AGENTS.md", strings.Repeat("s", 12000)+"\n", 0644)
+	project.run(0, "install", plugin.source, "--agent", "codex", "--agent", "cursor", "--freshness", "none", "--non-interactive")
+	agentsYAML := readProjectFile(t, project, "agents.yaml")
+	reverify2Put(t, project.root, "agents.yaml", strings.Replace(strings.Replace(agentsYAML, "schemaVersion: 2", "schemaVersion: 6", 1), "    - codex", "    - antigravity\n    - codex", 1), 0644)
+	if !strings.Contains(readProjectFile(t, project, "agents.yaml"), "antigravity") {
+		t.Fatalf("agents.yaml was not edited:\n%s", agentsYAML)
+	}
+	result := project.runTerminal("1\n", 0, "realize")
+	if !strings.Contains(result.stderr, "Continue without Antigravity?") {
+		t.Fatalf("no choice offered:\n%s", result.stderr)
+	}
+	if got := readProjectFile(t, project, "agents.yaml"); strings.Contains(got, "antigravity") {
+		t.Errorf("antigravity stayed in agents.yaml:\n%s", got)
+	}
+	if !reflect.DeepEqual(loadJourneyState(t, project).Project.Agents, []string{"codex", "cursor"}) {
+		t.Errorf("agents: %+v", loadJourneyState(t, project).Project.Agents)
+	}
+	for _, path := range []string{".cursor", ".codex"} {
+		if _, err := os.Stat(project.path(path)); err != nil {
+			t.Errorf("%s missing: %v", path, err)
+		}
+	}
+	project.run(0, "check")
 }

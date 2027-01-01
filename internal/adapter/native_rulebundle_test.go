@@ -12,6 +12,7 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/adapter/claudecode"
 	"github.com/jbaruch/agentic-context-registry/internal/adapter/codex"
+	"github.com/jbaruch/agentic-context-registry/internal/adapter/cursor"
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 	"github.com/jbaruch/agentic-context-registry/internal/preserve"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
@@ -64,7 +65,7 @@ func TestInstructionRootsKeepDistinctDirectoryEntries(t *testing.T) {
 			writeRuleBundleFile(t, project, "AGENTS.md", "# Instructions\n")
 			other := "agents.md"
 			if hardlinks {
-				other = "AGENTS.override.md"
+				other = "linked-instructions.md"
 				if err := os.Link(filepath.Join(project, "AGENTS.md"), filepath.Join(project, other)); err != nil {
 					t.Fatal(err)
 				}
@@ -282,6 +283,23 @@ func TestRuleBundlesRejectIncludeCycleAndAgentsDuplicateWithTypedCodes(t *testin
 		_, err = coordinator.Realize(context.Background(), adapter.NewFSSnapshot(os.DirFS(projectRoot)), []adapter.Package{pkg}, realize.Ledger{SchemaVersion: realize.CurrentLedgerSchemaVersion})
 		assertTypedGraphCode(t, err, preserve.CodeDuplicateInclude)
 	})
+	for _, tc := range []struct{ name, agents, claude, code string }{
+		{"existing duplicate in Claude", "# Rules", "@notes.md\n@notes.md\n", preserve.CodeDuplicateInclude},
+		{"cycle in selected Claude root", "@CLAUDE.md\n", "@AGENTS.md\n", preserve.CodeIncludeCycle},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			project := t.TempDir()
+			writeRuleBundleFile(t, project, "AGENTS.md", tc.agents)
+			writeRuleBundleFile(t, project, "CLAUDE.md", tc.claude)
+			writeRuleBundleFile(t, project, "notes.md", "# Notes")
+			coordinator, err := adapter.NewCoordinator(preserve.NewCompiler(), claudecode.New(), cursor.New())
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = coordinator.Realize(t.Context(), adapter.NewFSSnapshot(os.DirFS(project)), []adapter.Package{pkg}, realize.Ledger{SchemaVersion: realize.CurrentLedgerSchemaVersion})
+			assertTypedGraphCode(t, err, tc.code)
+		})
+	}
 }
 
 type countingDirectorySnapshot struct {
@@ -307,7 +325,7 @@ func TestRuleBundlesRenderIncludeNextToOversizedSibling(t *testing.T) {
 	}
 
 	projectRoot := t.TempDir()
-	writeRuleBundleFile(t, projectRoot, "AGENTS.md", "@docs/included.md\n")
+	writeRuleBundleFile(t, projectRoot, "CLAUDE.md", "@docs/included.md\n")
 	writeRuleBundleFile(t, projectRoot, "docs/included.md", "# Included notes\n")
 	hugePath := filepath.Join(projectRoot, "docs", "huge.bin")
 	huge, err := os.Create(hugePath)
@@ -335,18 +353,18 @@ func TestRuleBundlesRenderIncludeNextToOversizedSibling(t *testing.T) {
 		reads:             make(map[string]int),
 	}
 
-	graph, err := preserve.DiscoverIncludeGraphSnapshot(snapshot, "AGENTS.md")
+	graph, err := preserve.DiscoverIncludeGraphSnapshot(snapshot, "CLAUDE.md")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !graph.Reachable("AGENTS.md", "docs/included.md") {
+	if !graph.Reachable("CLAUDE.md", "docs/included.md") {
 		t.Fatal("include next to oversized sibling did not resolve")
 	}
-	if host, ok := graph.DeepestSharedHost([]string{"AGENTS.md"}); !ok || host != "docs/included.md" {
+	if host, ok := graph.DeepestSharedHost([]string{"CLAUDE.md"}); !ok || host != "docs/included.md" {
 		t.Fatalf("DeepestSharedHost() = %q, %t, want docs/included.md", host, ok)
 	}
 
-	coordinator, err := adapter.NewCoordinator(preserve.NewCompiler(), codex.New())
+	coordinator, err := adapter.NewCoordinator(preserve.NewCompiler(), claudecode.New())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -367,7 +385,7 @@ func TestRuleBundlesRenderIncludeNextToOversizedSibling(t *testing.T) {
 	if snapshot.reads["docs/huge.bin"] != 0 {
 		t.Fatalf("oversized sibling was opened: reads = %#v", snapshot.reads)
 	}
-	if snapshot.reads["docs/included.md"] == 0 || snapshot.reads["AGENTS.md"] == 0 {
+	if snapshot.reads["docs/included.md"] == 0 || snapshot.reads["CLAUDE.md"] == 0 {
 		t.Fatalf("reachable files were not read: reads = %#v", snapshot.reads)
 	}
 }

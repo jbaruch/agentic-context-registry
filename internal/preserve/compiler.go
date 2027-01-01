@@ -12,7 +12,10 @@ type ConflictError struct {
 	Code    string
 	Path    string
 	Message string
+	cause   error
 }
+
+func (err *ConflictError) Unwrap() error { return err.cause }
 
 func (err *ConflictError) Error() string {
 	return fmt.Sprintf("%s: %s: %s", err.Code, err.Path, err.Message)
@@ -47,6 +50,41 @@ func (*Compiler) MarkdownUnmanagedFragments(filename string, content []byte) ([]
 		return nil, err
 	}
 	return markdownUnmanagedFragments(content, blocks), nil
+}
+
+// PackageRuleBlockIDs identifies complete package-rule spans, including those
+// left behind when a dependency or its ledger entry has been removed.
+func (*Compiler) PackageRuleBlockIDs(filename string, content []byte, agent string) ([]string, error) {
+	blocks, err := parseMarkdownBlocks(filename, content)
+	if err != nil {
+		return nil, err
+	}
+	var ids []string
+	for _, block := range blocks {
+		if block.adapterID == agent && adapter.IsPackageRulesID(block.artifactID) {
+			ids = append(ids, block.id)
+		}
+	}
+	return ids, nil
+}
+
+// SupplementalRuleRoot reports whether the file consists entirely of ACR's
+// Claude Code import and package rules added for agents that did not write
+// Markdown hosts in v0.26.0.
+func (*Compiler) SupplementalRuleRoot(name string, content []byte) (bool, error) {
+	blocks, err := parseMarkdownBlocks(name, content)
+	if err != nil || len(blocks) == 0 {
+		return false, err
+	}
+	end := 0
+	for _, block := range blocks {
+		packageRules := adapter.IsPackageRulesID(block.artifactID) && (block.adapterID == "antigravity" || block.adapterID == "cursor")
+		if block.start != end || !packageRules && block.artifactID != adapter.ClaudeImportArtifact {
+			return false, nil
+		}
+		end = block.end
+	}
+	return end == len(content), nil
 }
 
 // CompileConfig implements adapter.SharedCompiler. Structured compilation is

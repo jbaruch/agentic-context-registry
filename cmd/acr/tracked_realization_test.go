@@ -40,7 +40,8 @@ func journeyTrackedVerify(t *testing.T) int {
 	}
 	before := project.snapshot()
 	exclusions := readProjectText(t, project.root, gitExcludePath)
-	if !strings.Contains(exclusions, ".cursor/rules/") {
+	// Cursor loads the AGENTS.md rules and Codex skills; its hooks stay its own.
+	if !strings.Contains(exclusions, ".cursor/hooks/") {
 		t.Fatalf("default realization wrote no ordinary exclusion: %s", exclusions)
 	}
 	index := readProjectText(t, project.root, ".git/index")
@@ -78,7 +79,7 @@ func journeyTrackedVerify(t *testing.T) int {
 	if !shared || !executable {
 		t.Fatal("fixture did not realize a shared host and a generated executable")
 	}
-	ignore := ".cursor/rules/" + nativeArtifactName(pkg.fullName, "scoped") + ".mdc"
+	ignore := nativeHookExecutable(".cursor", pkg.fullName, "session-start", "session-start.sh")
 	if got := runDocsGit(t, project.root, "check-ignore", "--no-index", "--", ignore); strings.TrimSpace(got) != ignore {
 		t.Fatalf("fixture's pre-existing ignore did not match %s: %q", ignore, got)
 	}
@@ -273,8 +274,8 @@ func journeyTrackedVerifyRefusals(t *testing.T) int {
 	project.run(0, "realize")
 	project.run(0, "verify")
 	project.run(0, "uninstall", seed.source)
-	refuse("stale or invalid")
-	return 14
+	project.run(0, "verify")
+	return 13
 }
 
 func TestVerifyBypassesTerminalVersionCache(t *testing.T) {
@@ -307,6 +308,7 @@ func TestTrackedRealizationRefusesPendingExclusionRecovery(t *testing.T) {
 	if readProjectText(t, project.root, gitExcludePath) != exclusion || readProjectText(t, project.root, exclusionJourneyFence) != fence {
 		t.Fatal("plain init changed the shared exclusion or fence")
 	}
+	var retry string
 	for _, flags := range [][]string{nil, {"--json"}} {
 		args := append([]string{"init", "--track", "--non-interactive"}, flags...)
 		result := owning.runBinary(binary, cli.ExitOperational, args...)
@@ -318,7 +320,13 @@ func TestTrackedRealizationRefusesPendingExclusionRecovery(t *testing.T) {
 			}
 			message, _ = failure["message"].(string)
 		}
-		for _, fragment := range []string{owner, gitExcludePath, "'acr realize' without --track", "with tracking disabled"} {
+		_, advice, starts := strings.Cut(message, "run '")
+		command, _, ends := strings.Cut(advice, "' without --track")
+		if !starts || !ends || (retry != "" && command != retry) {
+			t.Fatalf("inconsistent recovery command in %s", message)
+		}
+		retry = command
+		for _, fragment := range []string{owner, gitExcludePath, "with tracking disabled"} {
 			if !strings.Contains(message, fragment) {
 				t.Fatalf("init recovery guidance omitted %q: %s", fragment, result.stderr)
 			}
@@ -348,9 +356,9 @@ func TestTrackedRealizationRefusesPendingExclusionRecovery(t *testing.T) {
 	assertRefusal("realize")
 	// Finish recovery in the synthetic owner with its original default policy.
 	writeProjectText(t, owner, dependency.ProjectFilename, config)
-	recovered := owning.runBinary(binary, 0, "realize")
-	if !strings.Contains(recovered.stdout, "Rolled back the interrupted transaction.\n") || !strings.Contains(recovered.stdout, "for cursor.") {
-		t.Fatalf("configured exclusion recovery did not report rollback and realization separately: %s", recovered.stdout)
+	recovered := runExclusionAdvice(t, binary, project.root, retry)
+	if !strings.Contains(recovered, "Rolled back the interrupted transaction.\n") || !strings.Contains(recovered, "for cursor.") {
+		t.Fatalf("configured exclusion recovery did not report rollback and realization separately: %s", recovered)
 	}
 	owning.runBinary(binary, 0, "init", "--track", "--non-interactive")
 	if !loadJourneyState(t, &owning).Project.TrackRealized {
@@ -448,7 +456,7 @@ func TestInitRefusesPendingStateRecovery(t *testing.T) {
 						}
 						message, _ = failure["message"].(string)
 					}
-					for _, fragment := range []string{test.target, project.root, "'acr realize' without --track"} {
+					for _, fragment := range []string{test.target, project.root, "'acr realize --project '" + project.root + "'' without --track"} {
 						if !strings.Contains(message, fragment) {
 							t.Fatalf("init recovery guidance omitted %q: %s", fragment, message)
 						}

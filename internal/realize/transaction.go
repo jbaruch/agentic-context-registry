@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 )
 
@@ -64,6 +65,7 @@ var beforeApplyClaim = func() {}
 
 // Engine owns planning and transactional application.
 type Engine struct {
+	retry       string
 	planner     *Planner
 	claimOps    *transactionClaimOps
 	checkInputs func() error
@@ -78,6 +80,12 @@ func NewEngine() *Engine {
 // the read-only inputs after planning and again before committing the journal.
 func (engine Engine) WithInputCheck(check func() error) *Engine {
 	engine.checkInputs = check
+	return &engine
+}
+
+// WithRecoveryCommand supplies the calling application's scoped retry.
+func (engine Engine) WithRecoveryCommand(retry string) *Engine {
+	engine.retry = retry
 	return &engine
 }
 
@@ -151,7 +159,7 @@ func (engine *Engine) ApplyClaimedVendorState(ctx context.Context, project *Proj
 		return err
 	}
 	defer func() { err = errors.Join(err, claim.Close()) }()
-	if _, err := inspectTransactionDirectory(claim.directory); err != nil {
+	if _, err := inspectTransactionDirectory(claim.project.Name(), claim.directory); err != nil {
 		return err
 	}
 	if err := cleanStagingTransactions(claim); err != nil {
@@ -188,7 +196,7 @@ func (engine *Engine) runRoot(ctx context.Context, root *os.Root, project *Proje
 		}
 		plan.TransactionNotes = append(notes, plan.TransactionNotes...)
 		if plan.HasConflicts() {
-			return plan, conflictError(plan)
+			return plan, engine.conflictError(plan, root.Name(), mode)
 		}
 		if stateFinalizer != nil {
 			if err := appendStateOperations(root, &plan, stateFinalizer, nil, false); err != nil {
@@ -226,7 +234,7 @@ func (engine *Engine) runRoot(ctx context.Context, root *os.Root, project *Proje
 			return Plan{}, vendors, err
 		}
 		if plan.HasConflicts() {
-			return plan, vendors, conflictError(plan)
+			return plan, vendors, engine.conflictError(plan, root.Name(), mode)
 		}
 		if stateFinalizer != nil {
 			if err := appendStateOperations(root, &plan, stateFinalizer, claim, len(vendors.Cleanups) != 0); err != nil {
@@ -292,7 +300,7 @@ func (engine *Engine) runRoot(ctx context.Context, root *os.Root, project *Proje
 	if scoped {
 		// Recovery was authorized and completed before loading the inputs. Do
 		// not recover a journal that appeared afterward against this plan.
-		if _, err := inspectTransactionDirectory(claim.directory); err != nil {
+		if _, err := inspectTransactionDirectory(claim.project.Name(), claim.directory); err != nil {
 			return Plan{}, err
 		}
 	} else if _, err := recoverPendingTransaction(ctx, claim); err != nil {
@@ -415,14 +423,22 @@ func appendStateOperations(root *os.Root, plan *Plan, finalize StateFinalizer, c
 	return nil
 }
 
-func conflictError(plan Plan) error {
+func (engine *Engine) conflictError(plan Plan, project string, mode Mode) error {
 	var conflicts []Operation
 	for _, operation := range plan.Operations {
 		if operation.Kind == OperationConflict {
 			conflicts = append(conflicts, operation)
 		}
 	}
-	return &ConflictError{Operations: conflicts}
+	retry := engine.retry
+	if retry == "" {
+		var options []string
+		if mode == ModeDryRun {
+			options = []string{"--dry-run"}
+		}
+		retry = cli.ProjectCommand(project, append([]string{"acr", "realize"}, options...)...)
+	}
+	return &ConflictError{Operations: conflicts, retry: retry}
 }
 
 type operationWriter func(*os.Root, Operation) (bool, error)

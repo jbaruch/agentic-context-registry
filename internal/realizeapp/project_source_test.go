@@ -180,27 +180,6 @@ func TestProjectSourceWithoutPackages(t *testing.T) {
 
 }
 
-func TestProjectSourceChecksVisibleRuleHosts(t *testing.T) {
-	project, pkg, state, value := realizationFixture(t)
-	state.Project.Agents = []string{"claude-code", "codex", "copilot"}
-	state.Project.Freshness = "none"
-	if err := dependency.WriteState(project, state); err != nil {
-		t.Fatal(err)
-	}
-	writeFixture(t, filepath.Join(project, "AGENTS.source.md"), []byte(committedProjectText), 0o644)
-	gitFixtureCommand(t, project, "init", "-q")
-	override := filepath.Join(project, ".claude", "CLAUDE.md")
-	writeFixture(t, override, []byte("independent host\n"), 0o644)
-	app := &Application{service: NewService(fixtureLoader{root: pkg, manifest: value}), fallback: cli.UnavailableApplication{}}
-	if _, msg, code := runCLI(t, app, "realize", "--project", project); code == 0 || !strings.Contains(msg, "twice in Copilot") {
-		t.Fatal(msg)
-	}
-	writeFixture(t, override, []byte("@../AGENTS.md\n"), 0o644)
-	if _, msg, code := runCLI(t, app, "realize", "--project", project); code != 0 {
-		t.Fatal(msg)
-	}
-}
-
 func TestCodexProjectSourceShadowed(t *testing.T) {
 	project, _, app := freshCheckout(t, nil)
 	gitFixtureCommand(t, project, "init", "-q")
@@ -250,5 +229,32 @@ func TestTrackedProjectSourceRetainsClaudeImport(t *testing.T) {
 	body := string(readFile(t, filepath.Join(project, "AGENTS.source.md")))
 	if !strings.HasPrefix(body, committedProjectText) || !strings.Contains(body, "# Guidance") || string(readFile(t, filepath.Join(project, "CLAUDE.md"))) != "@AGENTS.source.md\n" {
 		t.Fatal(body)
+	}
+}
+
+func TestCursorSubsetChecksRetainedProjectSource(t *testing.T) {
+	project, _, state, _ := realizationFixture(t)
+	state.Project.Dependencies, state.Lock.Dependencies = nil, nil
+	state.Project.Agents = []string{"codex", "cursor"}
+	state.Project.Freshness = "none"
+	if err := dependency.WriteState(project, state); err != nil {
+		t.Fatal(err)
+	}
+	gitFixtureCommand(t, project, "init", "-q")
+	source := filepath.Join(project, "AGENTS.source.md")
+	writeFixture(t, source, []byte("First version.\n"), 0644)
+	app := NewApplication(nil)
+	realizeProject(t, app, project)
+	check := []string{"check", "--agent", "cursor", "--project", project}
+	if _, stderr, code := runCLI(t, app, check...); code != 0 {
+		t.Fatalf("current root: %s", stderr)
+	}
+	writeFixture(t, source, []byte("Updated instructions.\n"), 0644)
+	if _, stderr, code := runCLI(t, app, check...); code == 0 || !strings.Contains(stderr, "--agent codex") {
+		t.Fatalf("stale root: exit %d, %s", code, stderr)
+	}
+	realizeProject(t, app, project)
+	if _, stderr, code := runCLI(t, app, check...); code != 0 {
+		t.Fatalf("refreshed root: %s", stderr)
 	}
 }

@@ -263,7 +263,7 @@ agents:
 sharedSkills: true
 ```
 
-`sharedSkills` opts the project into the coordinator-owned `.agents/skills` surface described in [Realization](realization.md#shared-skill-surface). `acr migrate tessl` sets it when a Tessl consumer already had that surface. `acr init` enables it when Antigravity needs skills from locked packages.
+`sharedSkills` opts the project into the coordinator-owned `.agents/skills` surface described in [Realization](realization.md#shared-skill-surface). `acr migrate tessl` sets it when a Tessl consumer already had that surface. When a plugin supplies skills and Antigravity is selected, ACR enables sharing if each selected agent can load one copy. Otherwise Antigravity uses its native `.agent/skills/` directory.
 
 ## Resolution policy
 

@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jbaruch/agentic-context-registry/internal/adaptertest"
+	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 )
 
@@ -331,34 +333,37 @@ func journeyInstallRefusals(t *testing.T) int {
 // journeyRealizeSuccess proves realization writes the complete native layout
 // for three adapters and that an agent subset leaves the others alone.
 func journeyRealizeSuccess(t *testing.T) int {
+	adaptertest.DisableCursorImports(t)
 	github := newJourneyGitHub(t)
 	alpha := newJourneyPackage(t, "example/alpha", "1.0.0")
 	github.SeedRelease(alpha.fullName, alpha.tag, alpha.commit, alpha.archive)
 	project := journeyConsumer(t, github, alpha, "claude-code", "codex", "cursor")
 
 	written := 0
+	// Desktop imports are off, so each agent gets its native tree.
 	for _, agent := range []string{".claude", ".codex", ".cursor"} {
 		skill := nativeSkillDirectory(agent, alpha.fullName, "advocate")
 		assertProjectFile(t, project, skill+"/SKILL.md", alpha.body(t, "skills/advocate/SKILL.md"), 0o644)
 		assertProjectFile(t, project, skill+"/references/guide.md", alpha.body(t, "skills/advocate/references/guide.md"), 0o644)
 		assertProjectFile(t, project, skill+"/scripts/check.sh", alpha.body(t, "skills/advocate/scripts/check.sh"), 0o755)
+		written += 3
 		assertProjectFile(t, project, nativeHookExecutable(agent, alpha.fullName, "session-start", "session-start.sh"),
 			alpha.body(t, "hooks/session-start.sh"), 0o755)
-		written += 4
-	}
-	// Rules reach each adapter in its own native shape.
-	for _, host := range []string{"AGENTS.md", "CLAUDE.md"} {
-		body := readProjectFile(t, project, host)
-		if !strings.Contains(body, "Verified facts only, revision 1.0.0.") {
-			t.Fatalf("%s does not carry the always-on rule: %s", host, body)
-		}
 		written++
 	}
-	cursorRule := readProjectFile(t, project, ".cursor/rules/"+nativeArtifactName(alpha.fullName, "scoped")+".mdc")
-	if !strings.Contains(cursorRule, "docs/**") || !strings.Contains(cursorRule, "alwaysApply: false") {
-		t.Fatalf("cursor path rule lost its activation: %s", cursorRule)
+	rule := "Verified facts only, revision 1.0.0."
+	if body := readProjectFile(t, project, "AGENTS.md"); strings.Count(body, rule) != 1 {
+		t.Fatalf("AGENTS.md must carry the always-on rule once: %s", body)
 	}
-	written++
+	if body := readProjectFile(t, project, "CLAUDE.md"); strings.Count(body, "@AGENTS.md") != 1 || strings.Contains(body, rule) {
+		t.Fatalf("CLAUDE.md must import the rule: %s", body)
+	}
+	written += 2
+	// Cursor loads the rules from root AGENTS.md, where the path rule names
+	// its glob.
+	if body := readProjectFile(t, project, "AGENTS.md"); !strings.Contains(body, "Apply only when a working path matches: docs/**") {
+		t.Fatalf("AGENTS.md path rule lost its glob: %s", body)
+	}
 	// Hook registration reaches every adapter's own configuration file.
 	for _, configuration := range []string{".claude/settings.json", ".codex/config.toml", ".cursor/hooks.json"} {
 		body := readProjectFile(t, project, configuration)
@@ -373,8 +378,10 @@ func journeyRealizeSuccess(t *testing.T) int {
 	settled := project.snapshot()
 	project.run(0, "realize")
 	project.assertUnchanged(settled, "a repeated acr realize")
-	project.run(0, "realize", "--agent", "codex")
-	project.assertUnchanged(settled, "acr realize --agent codex")
+	if refused := project.run(cli.ExitUsage, "realize", "--agent", "cursor"); !strings.Contains(refused.stderr, ".codex/skills") {
+		t.Fatalf("expected the Cursor CLI skill tree in the refusal: %s", refused.stderr)
+	}
+	project.assertUnchanged(settled, "an incomplete Cursor skill update")
 
 	dry := project.run(0, "realize", "--dry-run")
 	if !strings.Contains(dry.stdout, "0 change") {

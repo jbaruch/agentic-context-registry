@@ -281,6 +281,16 @@ func segments(path string) []string {
 
 func (fixture *journeyGitHub) serveAPI(writer http.ResponseWriter, request *http.Request) bool {
 	parts := segments(request.URL.EscapedPath())
+	if request.Method == http.MethodGet && len(parts) == 3 && parts[0] == "repos" {
+		// A repository exists once a journey seeded anything into it.
+		fixture.mutex.Lock()
+		defer fixture.mutex.Unlock()
+		repository, ok := fixture.repos[parts[1]+"/"+parts[2]]
+		if !ok || len(repository.Tags) == 0 && len(repository.Archives) == 0 && len(repository.Releases) == 0 && repository.Remote == "" {
+			return writeJourneyJSON(writer, http.StatusNotFound, map[string]string{"message": "Not Found"})
+		}
+		return writeJourneyJSON(writer, http.StatusOK, map[string]int64{"id": 1})
+	}
 	if len(parts) < 4 || parts[0] != "repos" {
 		return false
 	}

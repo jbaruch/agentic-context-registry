@@ -172,7 +172,7 @@ func ReadPackageTree(pkg Package, root string) ([]PackageFile, error) {
 func ExistingEvidence(snapshot Snapshot, files, directories []string) ([]string, error) {
 	var evidence []string
 	for _, filename := range files {
-		observed, alias, err := readInstructionCandidate(snapshot, filename)
+		observed, alias, err := readInstructionCandidate(snapshot, filename, true)
 		if err != nil {
 			if errors.Is(err, fs.ErrNotExist) {
 				continue
@@ -203,20 +203,20 @@ func ExistingEvidence(snapshot Snapshot, files, directories []string) ([]string,
 // symlinkClassifier is implemented by the production root snapshot. Test
 // snapshots that cannot see a symlink as a symlink keep ReadFile's result.
 type symlinkClassifier interface {
-	classifySymlink(filename string) (isSymlink bool, resolved string, err error)
+	classifySymlink(filename string, validateDestinations bool) (isSymlink bool, resolved string, err error)
 }
 
 // readInstructionCandidate reads one detection or instruction-root path.
-// The supported Claude instruction symlinks return their real file path
-// inside the project. Other instruction symlinks stay refused.
-func readInstructionCandidate(project Snapshot, filename string) (ObservedFile, string, error) {
+// Resolve an in-project alias for a reader. Only supported Claude aliases
+// may also serve as write destinations.
+func readInstructionCandidate(project Snapshot, filename string, validateDestinations bool) (ObservedFile, string, error) {
 	if classifier, ok := project.(symlinkClassifier); ok {
-		isLink, resolved, linkErr := classifier.classifySymlink(filename)
+		isLink, resolved, linkErr := classifier.classifySymlink(filename, validateDestinations)
 		if linkErr != nil && !isLink {
 			return ObservedFile{}, "", linkErr
 		}
 		if isLink {
-			if (filename == claudeInstructionAlias || filename == claudeNestedInstruction) && linkErr == nil && acceptedInstructionAlias(resolved) {
+			if (!validateDestinations || filename == claudeInstructionAlias || filename == claudeNestedInstruction) && linkErr == nil && acceptedInstructionAlias(resolved) {
 				return ObservedFile{}, resolved, nil
 			}
 			var refusal *NonRegularFileError
@@ -342,7 +342,7 @@ func (snapshot *RootSnapshot) observedInstructionSpelling(filename string, expec
 // classifySymlink resolves the project-root CLAUDE.md link or a regular
 // .claude/CLAUDE.md under a linked .claude directory. It never reads through
 // these aliases. Other paths keep the existing no-symlink-parent boundary.
-func (snapshot *RootSnapshot) classifySymlink(filename string) (isSymlink bool, resolved string, err error) {
+func (snapshot *RootSnapshot) classifySymlink(filename string, validateDestinations bool) (isSymlink bool, resolved string, err error) {
 	link := filename
 	if filename == claudeNestedInstruction {
 		parent, err := snapshot.root.Lstat(".claude")
@@ -381,6 +381,8 @@ func (snapshot *RootSnapshot) classifySymlink(filename string) (isSymlink bool, 
 		remedy := "replace the link with a regular file"
 		if filename == claudeInstructionAlias {
 			remedy = "point project-root CLAUDE.md to a regular file inside the project"
+		} else if filename == "AGENTS.md" {
+			remedy = "preserve the target's instructions and replace the link with a regular file"
 		} else if linkedParent {
 			cause = fmt.Errorf("parent %q must be a directory inside the project or a symlink to one: %w", link, cause)
 			remedy = "point .claude to a directory inside the project with a regular CLAUDE.md"
@@ -392,7 +394,7 @@ func (snapshot *RootSnapshot) classifySymlink(filename string) (isSymlink bool, 
 		return true, "", err
 	}
 	target = raw
-	if filename != claudeInstructionAlias && !linkedParent {
+	if validateDestinations && filename != claudeInstructionAlias && !linkedParent {
 		return true, "", errors.New("symlinks are not supported at this instruction host")
 	}
 
@@ -469,7 +471,7 @@ func (snapshot *RootSnapshot) classifySymlink(filename string) (isSymlink bool, 
 	if !os.SameFile(info, leaf) {
 		return true, "", errors.New("symlink target changed during inspection")
 	}
-	if linkedParent {
+	if linkedParent || !validateDestinations {
 		stored, err := snapshot.observedInstructionSpelling(resolved, info)
 		if err != nil {
 			return true, "", err
@@ -658,7 +660,7 @@ func namespacedOutput(id, target string, owner OwnerRef) bool {
 	}
 	switch owner.Kind {
 	case ArtifactSkill:
-		return id != "antigravity" && strings.HasPrefix(target, root+"/skills/"+name+"/")
+		return strings.HasPrefix(target, root+"/skills/"+name+"/")
 	case ArtifactScript:
 		return id != "antigravity" && id != "grok" && id != "copilot" && target == root+"/scripts/"+name+"/"+SourceBasename(owner.SourcePath)
 	case ArtifactHook:

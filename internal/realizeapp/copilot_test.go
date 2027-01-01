@@ -62,35 +62,28 @@ func TestCopilotRuleAndSkillReuse(t *testing.T) {
 	}
 }
 
-func TestCopilotRefusesRuleHosts(t *testing.T) {
-	for _, test := range []struct {
-		name   string
-		agents []string
-		file   string
-		detail string
-	}{
-		{"two hosts", []string{"claude-code", "codex", "copilot"}, "CLAUDE.md", "would show twice in Copilot"},
-		{"invisible host", []string{"codex", "copilot"}, "AGENTS.override.md", "Copilot does not load"},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			root, app := grokSkillFixture(t, test.agents, false)
-			writeFixture(t, filepath.Join(root, test.file), []byte("Existing notes.\n"), 0o644)
-			_, stderr, code := runCLI(t, app, "realize", "--project", root, "--json")
-			if code != cli.ExitOperational || !strings.Contains(stderr, test.detail) {
-				t.Fatalf("realize exit %d: %s", code, stderr)
-			}
-			assertCopilotAbsent(t, root, ".github/skills")
-		})
+func TestCopilotRefusesAnActiveCodexOverride(t *testing.T) {
+	root, app := grokSkillFixture(t, []string{"codex", "copilot"}, false)
+	writeFixture(t, filepath.Join(root, "AGENTS.override.md"), []byte("Existing notes.\n"), 0644)
+	_, stderr, code := runCLI(t, app, "realize", "--project", root, "--json")
+	if code == cli.ExitSuccess || !strings.Contains(stderr, "Move AGENTS.override.md aside") {
+		t.Fatalf("realize exit %d: %s", code, stderr)
 	}
+	assertCopilotAbsent(t, root, ".github/skills")
 }
 
-func TestCopilotRefusesTwoSkillTrees(t *testing.T) {
+func TestCopilotReportsRequiredSharedAndClaudeTrees(t *testing.T) {
 	root, app := grokSkillFixture(t, []string{"claude-code", "copilot"}, true)
 	stdout, stderr, code := runCLI(t, app, "realize", "--project", root, "--json")
-	if code != cli.ExitConflict || !strings.Contains(stderr, "unsupported_adapter_capability") || !strings.Contains(stderr, ".claude/skills and .agents/skills") {
+	if code != cli.ExitSuccess || strings.Contains(stdout, "skill_layout") {
 		t.Fatalf("realize exit %d: %s %s", code, stdout, stderr)
 	}
-	assertCopilotAbsent(t, root, ".claude/skills", ".agents/skills")
+	assertCopilotAbsent(t, root, ".github/skills")
+	for _, tree := range []string{".agents/skills", ".claude/skills"} {
+		if _, err := os.Stat(filepath.Join(root, tree)); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 func TestCopilotReusesClaudePackageHooks(t *testing.T) {
@@ -138,9 +131,10 @@ func TestSubsetRefusesCopyBesideRetainedCopilot(t *testing.T) {
 		name          string
 		rules, skills bool
 		absent        string
+		detail        string
 	}{
-		{"rules only", true, false, "CLAUDE.md"},
-		{"skills only", false, true, ".claude/skills"},
+		{"rules only", true, false, "CLAUDE.md", "claude-code would add a second copy"},
+		{"skills only", false, true, ".claude/skills", "keeps the copilot skills already realized in .github/skills and would add the .claude/skills copy"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			root, app := copilotRetainedFixture(t, test.rules, test.skills)
@@ -148,7 +142,7 @@ func TestSubsetRefusesCopyBesideRetainedCopilot(t *testing.T) {
 				t.Fatal(stderr)
 			}
 			_, stderr, code := runCLI(t, app, "realize", "--project", root, "--agent", "claude-code")
-			if code != cli.ExitUsage || !strings.Contains(stderr, "claude-code would add a second copy") {
+			if code != cli.ExitUsage || !strings.Contains(stderr, test.detail) {
 				t.Fatalf("realize exit %d: %s", code, stderr)
 			}
 			assertCopilotAbsent(t, root, test.absent)

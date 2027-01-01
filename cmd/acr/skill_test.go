@@ -2,12 +2,30 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 )
+
+// Skill project scope uses the caller's working directory.
+func runSkillIn(t *testing.T, project string, args ...string) (string, string, int) {
+	t.Helper()
+	cmd := exec.CommandContext(t.Context(), journeyBuiltBinary(t), args...)
+	cmd.Dir = project
+	// A shell sets PWD, which keeps the path as typed; macOS has TMPDIR behind a symlink.
+	cmd.Env = append(environmentWith("PATH", ""), "PWD="+project)
+	var out, diagnostics strings.Builder
+	cmd.Stdout, cmd.Stderr = &out, &diagnostics
+	var exit *exec.ExitError
+	if err := cmd.Run(); err != nil && !errors.As(err, &exit) {
+		t.Fatal(err)
+	}
+	return out.String(), diagnostics.String(), cmd.ProcessState.ExitCode()
+}
 
 func TestBundledSkillLifecycle(t *testing.T) {
 	if os.PathSeparator != '/' {
@@ -17,8 +35,6 @@ func TestBundledSkillLifecycle(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Setenv("CODEX_HOME", "")
 	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(home, "claude-config"))
-	t.Setenv("PATH", "")
-	t.Chdir(project)
 
 	type item struct {
 		Agent  string `json:"agent"`
@@ -27,7 +43,7 @@ func TestBundledSkillLifecycle(t *testing.T) {
 	}
 	run := func(wantExit int, want []item, args ...string) {
 		t.Helper()
-		stdout, stderr, exit := runDocsCLI(nil, append(append([]string{"skill"}, args...), "--json")...)
+		stdout, stderr, exit := runSkillIn(t, project, append(append([]string{"skill"}, args...), "--json")...)
 		if exit != wantExit {
 			t.Fatalf("%v: exit=%d want=%d, stdout=%s stderr=%s", args, exit, wantExit, stdout, stderr)
 		}
@@ -74,7 +90,7 @@ func TestBundledSkillLifecycle(t *testing.T) {
 		}
 	}
 	run(0, []item{{"codex", shared, "installed"}, {"copilot", shared, "installed"}}, "setup")
-	show, _, exit := runDocsCLI(nil, "skill", "show")
+	show, _, exit := runSkillIn(t, project, "skill", "show")
 	if got := readProjectText(t, shared, "SKILL.md"); exit != 0 || got != show {
 		t.Fatalf("installed skill does not match show output, exit=%d", exit)
 	}
@@ -97,7 +113,7 @@ func TestBundledSkillLifecycle(t *testing.T) {
 	writeProjectText(t, project, "agents.yaml", "schemaVersion: 2\nagents: [cursor]\n")
 	cursor := filepath.Join(project, ".cursor", "skills", "acr")
 	run(0, []item{{"cursor", cursor, "installed"}}, "setup", "--project")
-	if stdout, stderr, exit := runDocsCLI(nil, "lint", cursor); exit != 0 {
+	if stdout, stderr, exit := runSkillIn(t, project, "lint", cursor); exit != 0 {
 		t.Fatalf("lint failed: exit=%d stdout=%s stderr=%s", exit, stdout, stderr)
 	}
 	run(0, []item{{"cursor", cursor, "current"}}, "status", "--project")
@@ -174,11 +190,10 @@ func TestSkillKeepsPersonalFiles(t *testing.T) {
 		t.Skip("Unix skill lifecycle")
 	}
 	project := t.TempDir()
-	t.Chdir(project)
 	path := filepath.Join(project, ".codex", "skills", "acr")
 	run := func(exit int, cmd string, flags ...string) string {
 		t.Helper()
-		out, errout, got := runDocsCLI(nil, append([]string{"skill", cmd, "--project", "--agent", "codex"}, flags...)...)
+		out, errout, got := runSkillIn(t, project, append([]string{"skill", cmd, "--project", "--agent", "codex"}, flags...)...)
 		if exit == 4 && out == "" {
 			out, errout = errout, ""
 		}
@@ -230,15 +245,14 @@ func TestSkillRemovalWithoutHashRecord(t *testing.T) {
 		t.Skip("Unix skill lifecycle")
 	}
 	project := t.TempDir()
-	t.Chdir(project)
 	path := filepath.Join(project, ".codex", "skills", "acr")
-	body, _, exit := runDocsCLI(nil, "skill", "show")
+	body, _, exit := runSkillIn(t, project, "skill", "show")
 	if exit != 0 {
 		t.Fatalf("show exit %d", exit)
 	}
 	writeProjectText(t, path, "SKILL.md", body)
 	writeProjectText(t, path, "notes.md", "personal")
-	out, errout, exit := runDocsCLI(nil, "skill", "remove", "--project", "--agent", "codex", "--json")
+	out, errout, exit := runSkillIn(t, project, "skill", "remove", "--project", "--agent", "codex", "--json")
 	var result struct {
 		Result struct {
 			Agents []struct {

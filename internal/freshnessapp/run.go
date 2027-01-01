@@ -343,6 +343,10 @@ func failedLookup(err error) (source, command string) {
 
 func (failure *RunError) notice(root string, policy freshness.Policy) Notice {
 	if failure.Code == CodeConflict {
+		var conflict *realize.ConflictError
+		if errors.As(failure.Err, &conflict) && len(conflict.Operations) == 1 && conflict.Operations[0].Path == dependency.ProjectFilename {
+			return noticef(failure.Code, "Freshness found a conflict in agents.yaml: %s.", conflict.Operations[0].Reason)
+		}
 		target := ""
 		var malformed *adapter.MalformedOutputError
 		if errors.As(failure.Err, &malformed) {

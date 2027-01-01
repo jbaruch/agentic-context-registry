@@ -22,6 +22,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/realizeapp"
@@ -544,7 +545,7 @@ func TestEmptyEnterKeepsControls(t *testing.T) {
 		}
 		return len(frame), nil
 	})
-	_, err := keyPrompt("\r \r", out).Ask(t.Context(), agentQuestion(nil, nil, nil, setup.Layout{}, false))
+	_, err := keyPrompt("\r \r", out).Ask(t.Context(), agentQuestion(nil, nil, nil, setup.Layout{}))
 	if err != nil || len(frames) < 3 || !strings.Contains(frames[1], "Choose at least one") || !strings.Contains(frames[1], "Space toggle") || !strings.Contains(frames[1], "Enter") || strings.Contains(frames[2], "Choose at least one") {
 		t.Fatalf("frames %q: %v", frames, err)
 	}
@@ -614,7 +615,7 @@ func TestPickerRedrawOnResize(t *testing.T) {
 	})
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
-	q := agentQuestion(nil, []string{"claude-code"}, nil, setup.Layout{}, false)
+	q := agentQuestion(nil, []string{"claude-code"}, nil, setup.Layout{})
 	q.action = "save and apply"
 	answer, err := p.Ask(ctx, q)
 	if err != nil || !answer.Cancelled || len(frames) != 4 {
@@ -634,13 +635,19 @@ func TestPickerShowsFocusedConflict(t *testing.T) {
 	var screen bytes.Buffer
 	p := NewTerminalPrompter(slave, slave, true)
 	p.enablePicker(slave, "xterm")
-	layout := setup.Layout{SharedSkills: true, Contents: &cli.PackageContents{Rules: true}}
+	// A CLAUDE.md that does not import AGENTS.md splits Grok's rules from Claude Code's.
+	layout := setup.Layout{Contents: &cli.PackageContents{Rules: true}, ProjectConflicts: func(agents []string) []adapter.SelectionConflict {
+		if slices.Contains(agents, "grok") && slices.Contains(agents, "claude-code") {
+			return []adapter.SelectionConflict{{Kind: adapter.ConflictGrokRuleHost, Agents: []string{"grok", "claude-code"}}}
+		}
+		return nil
+	}}
 	for _, test := range []struct {
 		candidate, partner, focus, toggle, reason string
 		cols, rows                                uint16
 	}{
-		{"cursor", "antigravity", "BB", "B A", "Adding Cursor would duplicate rules in Cursor.", 40, 24},
-		{"antigravity", "cursor", "BBB", "A B", "Adding Antigravity would duplicate rules in Cursor.", 60, 24},
+		{"grok", "claude-code", "BBBB", "AAAA BBBB", "Adding Grok would make Grok miss or duplicate rules.", 40, 24},
+		{"claude-code", "grok", "", "BBBB AAAA", "Adding Claude Code would make Grok miss or duplicate rules.", 60, 24},
 	} {
 		t.Run(test.candidate, func(t *testing.T) {
 			if err := unix.IoctlSetWinsize(fd, unix.TIOCSWINSZ, &unix.Winsize{Col: test.cols, Row: test.rows}); err != nil {
@@ -660,7 +667,7 @@ func TestPickerShowsFocusedConflict(t *testing.T) {
 			selected, withheld := setup.Compatible([]string{"codex", test.partner}, []string{test.candidate}, layout)
 			agents := setup.Union(selected, []string{test.candidate})
 			screen.Reset()
-			_, err := p.Ask(t.Context(), agentQuestion(agents, selected, withheld, layout, false))
+			_, err := p.Ask(t.Context(), agentQuestion(agents, selected, withheld, layout))
 			frames := strings.Split(screen.String(), "\x1b[2J")
 			if err != nil || len(frames) <= first || !strings.Contains(frames[first], "> [ ] "+test.candidate) || !strings.Contains(frames[first], test.reason) {
 				t.Fatalf("missing conflict with %s: %v, %q", test.partner, err, frames)
@@ -720,7 +727,7 @@ func TestPickerFitsWholeQuestion(t *testing.T) {
 				}
 				return len(frame), nil
 			})
-			q := agentQuestion(nil, nil, nil, setup.Layout{SharedSkills: true}, false)
+			q := agentQuestion(nil, nil, nil, setup.Layout{})
 			answer, err := p.Ask(t.Context(), q)
 			large := size.Row == 24
 			if large {
@@ -760,7 +767,7 @@ func TestPickerGrokConflictAt60x10(t *testing.T) {
 		}
 		return len(frame), nil
 	})
-	q := agentQuestion(nil, nil, nil, setup.Layout{Contents: &cli.PackageContents{Skills: true}}, true)
+	q := agentQuestion(nil, nil, nil, setup.Layout{Contents: &cli.PackageContents{Skills: true}})
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
 	answer, err := p.Ask(ctx, q)
@@ -826,7 +833,7 @@ func TestPickerShrink(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 			defer cancel()
 			if key == "grow" {
-				answer, err := p.Ask(ctx, agentQuestion(nil, nil, nil, setup.Layout{}, false))
+				answer, err := p.Ask(ctx, agentQuestion(nil, nil, nil, setup.Layout{}))
 				if err != nil || !reflect.DeepEqual(answer.Values, []string{"codex"}) || strings.Count(screen.String(), marker) != 2 || ignored != "" || !strings.Contains(screen.String(), "Enlarge") {
 					t.Fatalf("%+v, %v, screen %q", answer, err, screen.String())
 				}
@@ -878,7 +885,7 @@ func TestConfirmationEOF(t *testing.T) {
 				_, err = app.chooseDowngrade(ctx, inv)
 			default:
 				var host *realizeapp.SelectionOption
-				host, err = app.chooseSelection(ctx, []realizeapp.SelectionOption{{Removed: "antigravity", Agents: []string{"codex"}}}, "")
+				host, err = app.chooseSelection(ctx, []realizeapp.SelectionOption{{Removed: []string{"antigravity"}, Agents: []string{"codex"}}}, "")
 				if host != nil {
 					t.Fatalf("selected option %v: %v", host, err)
 				}
@@ -946,15 +953,12 @@ func TestSkillConfirmationInputEnds(t *testing.T) {
 
 func TestManualAgentConflictRetry(t *testing.T) {
 	t.Setenv("ACR_STATE_HOME", t.TempDir())
-	source := filepath.Join(t.TempDir(), "plugin")
-	if err := os.CopyFS(source, os.DirFS("../preserve/testdata/markdown-existing/package")); err != nil {
-		t.Fatal(err)
-	}
+	source := scriptsPackage(t)
 	for _, mode := range []string{"picker", "flags", "edit", "escape"} {
 		interactive := mode != "flags"
 		root := t.TempDir()
 		var output bytes.Buffer
-		p := NewTerminalPrompter(strings.NewReader("claude-code,cursor,grok,copilot\n\n"), &output, interactive)
+		p := NewTerminalPrompter(strings.NewReader("claude-code,cursor,grok\n\n"), &output, interactive)
 		if mode == "escape" {
 			p = keyPrompt("\x1b", &output)
 		}
@@ -967,18 +971,18 @@ func TestManualAgentConflictRetry(t *testing.T) {
 			args = []string{"init", "--project", root}
 		}
 		if !interactive || mode == "escape" {
-			args = append(args, "--agent", "claude-code", "--agent", "cursor", "--agent", "grok", "--agent", "copilot")
+			args = append(args, "--agent", "claude-code", "--agent", "cursor", "--agent", "grok")
 		}
 		stdout, stderr, exit := runSetupCLI(t, app, args...)
 		if mode == "escape" {
-			if exit != cli.ExitUsage || !strings.Contains(output.String(), "Which agents should ACR keep?") || !strings.Contains(stderr, "cancelled") || strings.Contains(stderr, "Remove grok:") || len(hashTree(t, root)) != 0 {
+			if exit != cli.ExitUsage || !strings.Contains(output.String(), "Continue without Grok?") || strings.Contains(output.String(), "claude-code+cursor") || !strings.Contains(stderr, "cancelled") || strings.Contains(stderr, "Remove grok:") || len(hashTree(t, root)) != 0 {
 				t.Fatalf("Esc exit %d: %s %s", exit, stderr, &output)
 			}
 			continue
 		}
 		if !interactive {
 			_, command, found := strings.Cut(stderr, "Remove grok: acr ")
-			if exit != cli.ExitUsage || !found {
+			if exit != cli.ExitConflict || !found {
 				t.Fatal(stderr)
 			}
 			_, stderr, exit = runSetupCLI(t, app, printedSetupArgs(t, root, "acr "+strings.SplitN(command, "\n", 2)[0])...)
@@ -986,11 +990,11 @@ func TestManualAgentConflictRetry(t *testing.T) {
 		if exit != 0 {
 			t.Fatalf("exit %d: %s, %s", exit, stderr, &output)
 		}
-		if mode == "edit" && !strings.HasPrefix(stdout, "Replaced codex with claude-code, copilot, cursor.") {
+		if mode == "edit" && !strings.HasPrefix(stdout, "Replaced codex with claude-code, cursor.") {
 			t.Fatalf("editing agents did not name the replacement: %s", stdout)
 		}
 		saved := loadedProject(t, root)
-		if !reflect.DeepEqual(saved.Agents, []string{"claude-code", "copilot", "cursor"}) || saved.Freshness != "none" || len(saved.Dependencies) != 1 {
+		if !reflect.DeepEqual(saved.Agents, []string{"claude-code", "cursor"}) || saved.Freshness != "none" || len(saved.Dependencies) != 1 {
 			t.Fatalf("interactive %t saved %+v", interactive, saved)
 		}
 	}
@@ -1065,14 +1069,14 @@ func TestInstallConfirmationOnShortPTY(t *testing.T) {
 func TestAntigravityPickerRequirements(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name                     string
-		contents                 *cli.PackageContents
-		lockOnly, sharing, rules bool
+		name            string
+		contents        *cli.PackageContents
+		lockOnly, rules bool
 	}{
-		{"empty init", nil, false, false, false},
-		{"skill install", &cli.PackageContents{Skills: true}, false, true, false},
-		{"skill lock only", &cli.PackageContents{Skills: true}, true, false, false},
-		{"rule install", &cli.PackageContents{Rules: true}, false, false, true},
+		{"empty init", nil, false, false},
+		{"skill install", &cli.PackageContents{Skills: true}, false, false},
+		{"skill lock only", &cli.PackageContents{Skills: true}, true, false},
+		{"rule install", &cli.PackageContents{Rules: true}, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var screen bytes.Buffer
@@ -1081,13 +1085,10 @@ func TestAntigravityPickerRequirements(t *testing.T) {
 			if tc.contents == nil {
 				inv.Command = cli.CommandInit
 			}
-			_, err := app.chooseSetup(t.Context(), inv, false, tc.contents)
-			if tc.contents == nil && !strings.Contains(screen.String(), "needs sharedSkills and a root AGENTS.md") {
-				t.Fatalf("missing focused explanation: %s", &screen)
-			}
+			_, err := app.chooseSetup(t.Context(), inv, false, tc.contents, nil)
 			_, row, found := strings.Cut(screen.String(), "] antigravity")
 			row, _, _ = strings.Cut(row, "\n")
-			if err == nil || !found || strings.Contains(row, "sharedSkills") != tc.sharing || strings.Contains(row, "AGENTS.md") != tc.rules {
+			if err == nil || !found || strings.Contains(row, "sharedSkills") || strings.Contains(row, "AGENTS.md") != tc.rules {
 				t.Fatalf("row %q, error %v, screen %q", row, err, screen.String())
 			}
 		})

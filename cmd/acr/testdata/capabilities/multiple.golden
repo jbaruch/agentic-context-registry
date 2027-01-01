@@ -3,11 +3,12 @@ $ acr install --non-interactive
 exit 4
 stdout
 stderr
-acr install: antigravity cannot load 18 rules from jbaruch/coding-policy.
-grok cannot load 4 skills from jbaruch/coding-policy.
+acr install: antigravity cannot load 1 script from jbaruch/coding-policy.
+copilot cannot load 1 script from jbaruch/coding-policy.
+grok cannot load 1 script from jbaruch/coding-policy.
 4 skills pending for Antigravity.
-Remove antigravity: acr init --agent claude-code --agent grok --non-interactive --project '<project>'
-Then retry: acr install --agent claude-code --agent grok --non-interactive --project '<project>'
+  - Antigravity needs a companion agent that delivers standalone scripts (Codex, Claude Code or Cursor).
+  - Remove the unsupported selection or artifact.
 Nothing was written.
 
 multiple adapters
@@ -15,11 +16,7 @@ $ acr install --non-interactive
 exit 4
 stdout
 stderr
-acr install: antigravity cannot load 35 rules from jbaruch/coding-policy, jbaruch/software-factory.
-cursor would load 35 rules from jbaruch/coding-policy, jbaruch/software-factory twice.
-grok cannot load 7 skills from jbaruch/coding-policy, jbaruch/software-factory.
-7 skills pending for Antigravity.
-  - Configure the selected rule host to write root AGENTS.md. For Claude Code, import @AGENTS.md from CLAUDE.md.
-  - Select either Cursor or Antigravity. Cursor loads package rules twice when it also reads them from root AGENTS.md.
-  - Grok loads .claude/skills and .cursor/skills and .agents/skills and would show each skill once per tree. Keep only one of claude-code, cursor and sharedSkills beside grok
+acr install: grok cannot load 1 script from jbaruch/coding-policy.
+Remove grok: acr init --agent antigravity --agent claude-code --agent cursor --non-interactive --project '<project>'
+Then retry: acr install --agent antigravity --agent claude-code --agent cursor --non-interactive --project '<project>'
 Nothing was written.

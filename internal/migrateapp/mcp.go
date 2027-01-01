@@ -2,9 +2,9 @@ package migrateapp
 
 import (
 	"fmt"
-	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"strings"
 
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/migrate"
 )
 

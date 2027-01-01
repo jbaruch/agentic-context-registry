@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jbaruch/agentic-context-registry/internal/adaptertest"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
@@ -150,12 +151,12 @@ func loadStateForRecovery(t *testing.T, project string) dependency.State {
 }
 
 func TestLostLedgerReleaseBump(t *testing.T) {
-	for _, tc := range []struct{ agent, root, config string }{
-		{"claude-code", ".claude", ".claude/settings.json"},
-		{"codex", ".codex", ".codex/config.toml"},
-		{"cursor", ".cursor", ".cursor/hooks.json"},
-		{"grok", ".grok", ".grok/hooks/acr.json"},
-		{"antigravity", ".agent", ".agent/hooks.json"},
+	for _, tc := range []struct{ agent, root, config, rule string }{
+		{"claude-code", ".claude", ".claude/settings.json", "CLAUDE.md"},
+		{"codex", ".codex", ".codex/config.toml", "AGENTS.md"},
+		{"cursor", ".cursor", ".cursor/hooks.json", ".cursor/rules/acr__example__first__guidance.mdc"},
+		{"grok", ".grok", ".grok/hooks/acr.json", "AGENTS.md"},
+		{"antigravity", ".agent", ".agent/hooks.json", "AGENTS.md"},
 	} {
 		for _, leaf := range []string{"session.sh", "renamed.sh"} {
 			t.Run(tc.agent+"/"+leaf, func(t *testing.T) {
@@ -164,7 +165,6 @@ func TestLostLedgerReleaseBump(t *testing.T) {
 				state := loadStateForRecovery(t, project)
 				state.Project.Freshness = "none"
 				pkg := loader.packages[firstSource]
-				pkg.manifest.Artifacts.Rules = nil
 				if tc.agent == "grok" && runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
 					t.Skip("Grok native hooks require Linux or macOS")
 				}
@@ -185,6 +185,7 @@ func TestLostLedgerReleaseBump(t *testing.T) {
 				pkg.manifest.Artifacts.Hooks[0].Path = "hooks/" + leaf
 				const updated = "#!/bin/sh\necho new\n"
 				writeFixture(t, filepath.Join(pkg.root, "hooks/"+leaf), []byte(updated), 0755)
+				writeFixture(t, filepath.Join(pkg.root, "rules/guidance.md"), []byte("# Updated guidance\n"), 0644)
 				if err := dependency.WriteState(project, state); err != nil {
 					t.Fatal(err)
 				}
@@ -196,6 +197,9 @@ func TestLostLedgerReleaseBump(t *testing.T) {
 				if strings.Contains(config, "old-argument") || !strings.Contains(config, "/"+leaf) || !strings.Contains(config, "new-argument") {
 					t.Fatalf("stale command in %s", tc.config)
 				}
+				if rule := string(readProjectFile(t, project, tc.rule)); strings.Contains(rule, "Guidance from") || !strings.Contains(rule, "Updated guidance") {
+					t.Fatalf("stale rule in %s: %s", tc.rule, rule)
+				}
 				if _, err := app.service.Uninstall(t.Context(), project, firstSource, false); err != nil {
 					t.Fatal(err)
 				}
@@ -205,6 +209,7 @@ func TestLostLedgerReleaseBump(t *testing.T) {
 }
 
 func TestLostLedgerPreservesProjectContent(t *testing.T) {
+	adaptertest.DisableCursorImports(t)
 	project, loader, app := uninstallFixtureWithHooks(t, []string{"claude-code", "codex", "cursor"}, firstSource)
 	state := loadStateForRecovery(t, project)
 	state.Project.SchemaVersion = dependency.CurrentSchemaVersion
@@ -243,13 +248,15 @@ func TestLostLedgerPreservesProjectContent(t *testing.T) {
 		".agents/skills/acr__example__first__demo/SKILL.md",
 		".claude/skills/acr__example__first__demo/SKILL.md",
 		".codex/scripts/acr__example__first__run/run.sh",
-		".cursor/rules/acr__example__first__guidance.mdc",
-		"CLAUDE.md", "AGENTS.md", ".claude/settings.json", ".codex/config.toml", ".cursor/hooks.json",
+		"AGENTS.md", ".claude/settings.json", ".codex/config.toml", ".cursor/hooks.json",
 	} {
 		got := string(readProjectFile(t, project, name))
 		if strings.Contains(got, "older") || !strings.Contains(got, "newer") {
 			t.Fatalf("wrong release in %s", name)
 		}
+	}
+	if claude := string(readProjectFile(t, project, "CLAUDE.md")); strings.Count(claude, "@AGENTS.md") != 1 || strings.Contains(claude, "older") || strings.Contains(claude, "newer") {
+		t.Fatalf("Claude must import the current rule once: %s", claude)
 	}
 	if _, err := app.service.Uninstall(t.Context(), project, firstSource, false); err != nil {
 		t.Fatal(err)

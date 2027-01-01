@@ -131,7 +131,7 @@ func (application *Application) chooseBareInstallAgents(ctx context.Context, inv
 		init := cli.ProjectCommand(cli.RecoveryProject(ctx, invocation.ProjectDirectory), "acr", "init", "--agent", "NAME")
 		return cli.Error{ExitCode: cli.ExitUsage, Code: "no_agent_selected", Actionable: true}.WithMessage("No agents selected. Nothing was written.\nRun %s", init)
 	}
-	selection, err := application.chooseSetup(ctx, *invocation, false, nil)
+	selection, err := application.chooseSetup(ctx, *invocation, false, nil, nil)
 	if err != nil {
 		return setupError(err)
 	}

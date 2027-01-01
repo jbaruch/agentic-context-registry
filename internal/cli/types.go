@@ -79,7 +79,6 @@ type Invocation struct {
 	DryRun                bool
 	LockOnly              bool
 	Track                 bool
-	SharedSkills          bool
 	NonInteractive        bool
 	Agents                []string
 	Freshness             FreshnessPolicy

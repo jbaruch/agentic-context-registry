@@ -687,10 +687,10 @@ func TestLockPolicyRefusesCheckoutReplacementDuringDelegation(t *testing.T) {
 func TestLostProjectFileIsReportedOnce(t *testing.T) {
 	t.Parallel()
 	lost := dependency.ErrMissingProjectWithLock
-	if got := applyError(lost, lost); got.Error() != lost.Error() {
+	if got := applyError(lost, lost, "."); got.Error() != lost.Error() {
 		t.Fatalf("error = %q", got)
 	}
-	if got := applyError(errors.New("other"), lost); !strings.Contains(got.Error(), "ignore rule") {
+	if got := applyError(errors.New("other"), lost, "."); !strings.Contains(got.Error(), "ignore rule") {
 		t.Fatalf("unrelated failure lost the ignore rule problem: %q", got)
 	}
 }

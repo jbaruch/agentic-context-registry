@@ -146,7 +146,7 @@ func (planner *Planner) plan(ctx context.Context, projectRoot *os.Root, current,
 			plan.receiptCompared[targetPath] = true
 		}
 		if !wanted {
-			planner.planOmitted(&plan, previous, snapshot, gitState.tracked[targetPath], unmodified)
+			planner.planOmitted(&plan, previous, snapshot, gitState.tracked[targetPath] && !retiredCopies(ctx)[targetPath], unmodified)
 			continue
 		}
 		action := intent.Action
@@ -189,12 +189,12 @@ func (planner *Planner) plan(ctx context.Context, projectRoot *os.Root, current,
 						return Plan{}, err
 					}
 				}
-				exact, err := exactTargetSpelling(projectRoot, targetPath, indexed)
+				exact, err := ExactTargetSpelling(projectRoot, targetPath, indexed)
 				if err != nil {
 					return Plan{}, err
 				}
 				if !exact {
-					plan.addAdvisedConflict(targetPath, OwnershipUnmanaged, "existing path has different spelling", "move the conflicting file before running 'acr realize'")
+					plan.addAdvisedConflict(targetPath, OwnershipUnmanaged, "existing path has different spelling", "move the conflicting file before retrying realization")
 					continue
 				}
 			}
@@ -222,9 +222,9 @@ func (planner *Planner) plan(ctx context.Context, projectRoot *os.Root, current,
 	return plan, nil
 }
 
-// A case-insensitive lookup can find a project file outside the exact
-// namespace. Check every component before adopting even identical bytes.
-func exactTargetSpelling(root *os.Root, target string, tracked map[string]bool) (bool, error) {
+// ExactTargetSpelling checks all path components and excludes tracked aliases
+// before recovering ownership of a file outside the current ledger.
+func ExactTargetSpelling(root *os.Root, target string, tracked map[string]bool) (bool, error) {
 	if exact, err := hasExactPath(root, target); err != nil || !exact {
 		return false, err
 	}
@@ -388,6 +388,15 @@ func (planner *Planner) planOmitted(plan *Plan, previous Target, snapshot fileSn
 	planner.planRemoval(plan, previous, Intent{}, snapshot, tracked, unmodified)
 }
 
+// removesWholeFile reports whether an adapter's removal leaves nothing of an
+// unedited generated file. Git still has it, and an empty CLAUDE.md or
+// AGENTS.md serves no one.
+func removesWholeFile(snapshot fileSnapshot, previous Target, intent Intent) bool {
+	return previous.Ownership == OwnershipGenerated && intent.Action == ActionRemove && len(intent.Entries) == 0 &&
+		intent.ManagedIntact && intent.ObservedHash == snapshot.hash &&
+		!hasNonEmptyFragment(intent.PreservedContent) && len(bytes.TrimSpace(intent.Content)) == 0
+}
+
 func (planner *Planner) planRemoval(plan *Plan, previous Target, intent Intent, snapshot fileSnapshot, tracked, unmodified bool) {
 	if !snapshot.exists {
 		if previous.Ownership == OwnershipGenerated {
@@ -401,7 +410,7 @@ func (planner *Planner) planRemoval(plan *Plan, previous Target, intent Intent, 
 		plan.NextLedger.Targets = append(plan.NextLedger.Targets, previous)
 		return
 	}
-	if tracked && unmodified {
+	if tracked && unmodified && !removesWholeFile(snapshot, previous, intent) {
 		retained := snapshot.content
 		reason := "drop ownership while retaining a tracked target"
 		if intent.Action == ActionRemove {
@@ -465,6 +474,9 @@ func modifiedRemovalReason(previous Target, snapshot fileSnapshot) (cause, advic
 	}
 	if snapshot.hash == previous.OutputHash && uint32(snapshot.mode.Perm()) != previous.Mode {
 		return fmt.Sprintf("refusing to remove managed output with a changed mode: %q still matches its recorded %s %s, but its mode changed from %04o to %04o", previous.Path, label, recorded, previous.Mode, uint32(snapshot.mode.Perm())), "restore the recorded mode or delete the file yourself, and retry"
+	}
+	if strings.HasPrefix(previous.Path, ".cursor/rules/") && strings.HasSuffix(previous.Path, ".mdc") {
+		return "edited Cursor rule", editedCursorAdvice
 	}
 	return fmt.Sprintf("refusing to remove modified managed output: %s no longer matches its recorded %s %s", previous.Path, label, recorded), "review it, then restore the recorded content or delete the file yourself and retry"
 }

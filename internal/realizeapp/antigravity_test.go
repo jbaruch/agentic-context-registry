@@ -31,15 +31,15 @@ func TestAntigravitySharedDelivery(t *testing.T) {
 		{"codex", []string{"codex", "antigravity"}, true, "AGENTS.md", "user\n", "", nil},
 		{"claude shared host", []string{"claude-code", "antigravity"}, true, "CLAUDE.md", "@AGENTS.md\n", "", nil},
 		{"codex and claude share one host", []string{"claude-code", "codex", "antigravity"}, true, "CLAUDE.md", "@AGENTS.md\n", "", nil},
-		{"wrong host", []string{"claude-code", "antigravity"}, true, "CLAUDE.md", "user\n", "CLAUDE.md", nil},
-		{"override", []string{"codex", "antigravity"}, true, "AGENTS.override.md", "user\n", "Create a regular root AGENTS.md if missing. Add @AGENTS.md to AGENTS.override.md", nil},
+		{"independent Claude host", []string{"claude-code", "antigravity"}, true, "CLAUDE.md", "user\n", "", nil},
+		{"override", []string{"codex", "antigravity"}, true, "AGENTS.override.md", "user\n", "Move AGENTS.override.md aside", nil},
 		{"oversized rule host", []string{"codex", "antigravity"}, true, "AGENTS.md", strings.Repeat("é", 11_995) + "\n", "limit 24000 bytes", nil},
-		{"deeper host", []string{"codex", "antigravity"}, true, "AGENTS.md", "@guide.md\n", "redirected to [\"guide.md\"]. Copy any instructions that must still load automatically", nil},
-		{"missing rule producer", []string{"antigravity"}, true, "AGENTS.md", "user\n", "acr init --agent antigravity --agent codex", nil},
-		{"disabled shared skills", []string{"codex", "antigravity"}, false, "AGENTS.md", "user\n", "all selected agents, run acr init --agent antigravity --agent codex --shared-skills", nil},
-		{"cursor rule duplicate", []string{"codex", "cursor", "antigravity"}, true, "AGENTS.md", "user\n", ".cursor/rules", nil},
-		{name: "planned root with carried Cursor", agents: []string{"codex", "antigravity"}, carried: []string{"cursor"}, want: ".cursor/rules"},
-		{name: "planned Cursor with carried root", agents: []string{"cursor"}, carried: []string{"codex", "antigravity"}, want: ".cursor/rules"},
+		{"deeper host", []string{"codex", "antigravity"}, true, "AGENTS.md", "@guide.md\n", "", nil},
+		{"antigravity alone", []string{"antigravity"}, true, "AGENTS.md", "user\n", "", nil},
+		{"own skill tree", []string{"codex", "antigravity"}, false, "AGENTS.md", "user\n", "", nil},
+		{"cursor supplies the root rules", []string{"cursor", "antigravity"}, true, "AGENTS.md", "user\n", "", nil},
+		{"cursor reads the root rules", []string{"codex", "cursor", "antigravity"}, true, "AGENTS.md", "user\n", "", nil},
+		{name: "planned root with carried Cursor", agents: []string{"codex", "antigravity"}, carried: []string{"cursor"}, want: "--agent cursor"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if len(tc.carried) != 0 {
@@ -73,29 +73,30 @@ func TestAntigravitySharedDelivery(t *testing.T) {
 						t.Fatalf("refusal or no-write guarantee in %s: %v", mode, err)
 					}
 				}
-				if tc.name != "override" {
-					return
-				}
-				writeFixture(t, filepath.Join(root, "AGENTS.md"), []byte("user instructions\n"), 0644)
-				writeFixture(t, filepath.Join(root, tc.host), []byte(tc.content+"@AGENTS.md\n"), 0644)
+				return
 			}
 			if _, err := service.Run(ctx, root, nil, realize.ModeApply); err != nil {
 				t.Fatal(err)
 			}
 			host := string(readProjectFile(t, root, "AGENTS.md"))
-			if strings.Count(host, "a shared package rule") != 1 || !strings.Contains(host, "user") {
+			if strings.Count(host, "a shared package rule") != 1 {
 				t.Fatalf("instruction host: %s", host)
 			}
-			if tc.name == "override" && string(readProjectFile(t, root, tc.host)) != tc.content+"@AGENTS.md\n" {
-				t.Fatal("realize changed the repaired override")
+			if !strings.Contains(string(readProjectFile(t, root, tc.host)), tc.content) {
+				t.Fatal("realize lost existing project prose")
 			}
-			if got := string(readProjectFile(t, root, ".agents/skills/acr__example__first__skill0/references/notes.md")); got != "notes for skill0\n" {
+			tree := ".agent/skills"
+			if tc.shared {
+				tree = ".agents/skills"
+			}
+			if got := string(readProjectFile(t, root, tree+"/acr__example__first__skill0/references/notes.md")); got != "notes for skill0\n" {
 				t.Fatal(got)
 			}
+			requireExists(t, root, false, ".cursor/rules/acr__example__first__guide.mdc")
 			if result, err := service.Run(ctx, root, nil, realize.ModeCheck); err != nil || result.Plan.HasChanges() {
 				t.Fatalf("repeat check: %v", err)
 			}
-			if _, err := service.Run(ctx, root, []string{"antigravity"}, realize.ModeApply); err == nil || !strings.Contains(err.Error(), "all selected agents, run acr realize") || strings.Contains(err.Error(), "Enable sharedSkills") {
+			if _, err := service.Run(ctx, root, []string{"antigravity"}, realize.ModeApply); (len(tc.agents) > 1 && err == nil) || (len(tc.agents) == 1 && err != nil) {
 				t.Fatalf("subset accepted stale outputs: %v", err)
 			}
 		})
@@ -104,7 +105,9 @@ func TestAntigravitySharedDelivery(t *testing.T) {
 
 func TestCompanionSubsetPreservesAntigravityRuleHost(t *testing.T) {
 	ctx := context.Background()
-	root, loader, service := sharedSkillFixture(t, []string{"codex", "antigravity"}, true, firstSource)
+	// Without sharedSkills each agent writes its own skill tree, so a Codex
+	// subset reaches the kept rule host.
+	root, loader, service := sharedSkillFixture(t, []string{"codex", "antigravity"}, false, firstSource)
 	pkg := loader.packages[firstSource]
 	pkg.manifest.Artifacts.Rules = []manifest.RuleArtifact{{ID: "guide", Path: "guide.md", Activation: manifest.RuleActivation{Mode: manifest.ActivationAlways}}}
 	loader.packages[firstSource] = pkg
@@ -119,26 +122,14 @@ func TestCompanionSubsetPreservesAntigravityRuleHost(t *testing.T) {
 	const host = "AGENTS.md"
 	original := string(readProjectFile(t, root, host))
 	writeFixture(t, filepath.Join(root, host), []byte(original+"\n@guide.md\n"), 0644)
-	before := hashProjectTree(t, root)
 	companion := []string{"codex"}
-	for _, mode := range []realize.Mode{realize.ModeDryRun, realize.ModeCheck, realize.ModeApply} {
-		_, err := service.Run(ctx, root, companion, mode)
-		if err == nil || !strings.Contains(err.Error(), `redirected to ["guide.md"]`) || !strings.Contains(err.Error(), "replace it with an ordinary Markdown link") {
-			t.Errorf("expected actionable refusal in %s, got %v", mode, err)
-		}
-		if !reflect.DeepEqual(before, hashProjectTree(t, root)) {
-			t.Fatalf("%s changed files despite the redirect", mode)
-		}
-	}
-
-	writeFixture(t, filepath.Join(root, host), []byte(original+"\n[guide](guide.md)\n"), 0644)
 	writeFixture(t, rule, []byte("Updated package guidance\n"), 0644)
-	before = hashProjectTree(t, root)
+	before := hashProjectTree(t, root)
 	result, err := service.Run(ctx, root, companion, realize.ModeApply)
 	if err != nil || !result.Plan.HasChanges() {
 		t.Fatalf("expected root-host update, got %v", err)
 	}
-	if content := string(readProjectFile(t, root, host)); !strings.Contains(content, "Updated package guidance") || !strings.Contains(content, "[guide](guide.md)") {
+	if content := string(readProjectFile(t, root, host)); !strings.Contains(content, "Updated package guidance") || !strings.Contains(content, "@guide.md") {
 		t.Fatalf("root host missing the updated rule or preserved link: %q", content)
 	}
 	after := hashProjectTree(t, root)
@@ -156,60 +147,30 @@ func TestCompanionSubsetPreservesAntigravityRuleHost(t *testing.T) {
 	}
 }
 
-func TestAntigravityRedirectedClaudeHostRecovery(t *testing.T) {
-	ctx := context.Background()
-	for _, tc := range []struct {
-		name               string
-		agents             []string
-		redirect, repaired map[string]string
-	}{
-		{"root", []string{"claude-code", "antigravity"}, map[string]string{"CLAUDE.md": "user\n@guide.md\n"}, map[string]string{"CLAUDE.md": "user\n@AGENTS.md\n"}},
-		{"dot claude", []string{"claude-code", "antigravity"}, map[string]string{".claude/CLAUDE.md": "@../guide.md\n"}, map[string]string{".claude/CLAUDE.md": "@../AGENTS.md\n"}},
-		{"both claude hosts", []string{"claude-code", "antigravity"}, map[string]string{"CLAUDE.md": "@guide.md\n", ".claude/CLAUDE.md": "user\n"}, map[string]string{"CLAUDE.md": "@AGENTS.md\n"}},
-		{"through AGENTS", []string{"claude-code", "antigravity"}, map[string]string{"CLAUDE.md": "@AGENTS.md\n", "AGENTS.md": "@guide.md\n"}, map[string]string{"AGENTS.md": "[guide](guide.md)\n"}},
-		{"codex beside claude", []string{"claude-code", "codex", "antigravity"}, map[string]string{"CLAUDE.md": "user\n", "AGENTS.md": "@guide.md\n"}, map[string]string{"AGENTS.md": "[guide](guide.md)\n"}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			root, _, app := uninstallFixture(t, tc.agents, firstSource)
-			writeFixture(t, filepath.Join(root, "guide.md"), []byte("must still load\n"), 0640)
-			for name, content := range tc.redirect {
-				writeFixture(t, filepath.Join(root, name), []byte(content), 0644)
-			}
-			initRepository(t, root)
-			before := hashProjectTree(t, root)
-			for _, mode := range []realize.Mode{realize.ModeApply, realize.ModeCheck} {
-				_, err := app.service.Run(ctx, root, nil, mode)
-				if err == nil || !reflect.DeepEqual(before, hashProjectTree(t, root)) {
-					t.Fatalf("redirected host in %s: %v", mode, err)
-				}
-				for _, want := range []string{"redirected", "guide.md", "Copy any instructions that must still load automatically into root AGENTS.md", "in CLAUDE.md with @AGENTS.md", "in .claude/CLAUDE.md with @../AGENTS.md"} {
-					if !strings.Contains(err.Error(), want) {
-						t.Fatalf("redirect remedy lacks %q: %v", want, err)
-					}
-				}
-			}
-			host := "must still load\n" + tc.repaired["AGENTS.md"]
-			writeFixture(t, filepath.Join(root, "AGENTS.md"), []byte(host), 0644)
-			for name, content := range tc.repaired {
-				if name != "AGENTS.md" {
-					writeFixture(t, filepath.Join(root, name), []byte(content), 0644)
-				}
-			}
-			realizeProject(t, app, root)
-			got := string(readProjectFile(t, root, "AGENTS.md"))
-			if !strings.HasPrefix(got, host) || strings.Count(got, "Guidance from "+firstSource) != 1 || string(readProjectFile(t, root, "guide.md")) != "must still load\n" {
-				t.Fatalf("recovered host: %s", got)
-			}
-			if result, err := app.service.Run(ctx, root, nil, realize.ModeCheck); err != nil || result.Plan.HasChanges() {
-				t.Fatalf("recovered host is not current: %v", err)
-			}
-		})
+func TestAntigravityKeepsRulesInRootWhenClaudeImportsAnotherFile(t *testing.T) {
+	root, _, app := uninstallFixture(t, []string{"claude-code", "antigravity"}, firstSource)
+	writeFixture(t, filepath.Join(root, ".claude/CLAUDE.md"), []byte("@../guide.md\n"), 0644)
+	writeFixture(t, filepath.Join(root, "guide.md"), []byte("Local guide.\n"), 0644)
+	realizeProject(t, app, root)
+	if countIn(t, root, []string{"AGENTS.md"}, "# Guidance from") != 1 || countIn(t, root, []string{"CLAUDE.md"}, "@AGENTS.md") != 1 {
+		t.Fatal("Claude and Antigravity do not share the root rules")
+	}
+	if got := string(readProjectFile(t, root, "guide.md")); got != "Local guide.\n" {
+		t.Fatalf("imported guide changed: %q", got)
+	}
+	if got := string(readProjectFile(t, root, ".claude/CLAUDE.md")); got != "@../guide.md\n" {
+		t.Fatalf("Claude import changed: %q", got)
+	}
+	if result, err := app.service.Run(t.Context(), root, nil, realize.ModeCheck); err != nil || result.Plan.HasChanges() {
+		t.Fatalf("repeat check: %v", err)
 	}
 }
 
 func TestAntigravityRefusesInlineRuleIncludes(t *testing.T) {
 	ctx := context.Background()
-	root, _, app := uninstallFixture(t, []string{"codex", "antigravity"}, firstSource)
+	// Claude Code writes its own CLAUDE.md and skill tree, so a Claude Code
+	// subset keeps the AGENTS.md rule host.
+	root, _, app := uninstallFixture(t, []string{"codex", "antigravity", "claude-code"}, firstSource)
 	initRepository(t, root)
 	writeFixture(t, filepath.Join(root, "notes.md"), []byte(strings.Repeat("More instructions.\n", 1_650)), 0640)
 	const host = "AGENTS.md"
@@ -235,14 +196,20 @@ func TestAntigravityRefusesInlineRuleIncludes(t *testing.T) {
 	}
 	writeFixture(t, filepath.Join(root, host), []byte(strings.Replace(string(got), "[Imported instructions]", "@[Imported\ninstructions]", 1)), 0640)
 	before = hashProjectTree(t, root)
-	_, err := app.service.Run(ctx, root, []string{"cursor"}, realize.ModeCheck)
+	_, err := app.service.Run(ctx, root, []string{"claude-code"}, realize.ModeCheck)
 	if err == nil || !strings.Contains(err.Error(), "AGENTS.md:2: ACR cannot verify") || !reflect.DeepEqual(before, hashProjectTree(t, root)) {
 		t.Fatalf("inline include in carried rule host: %v", err)
 	}
 }
 
 func TestAntigravityRejectsUnreadableSkill(t *testing.T) {
-	root, loader, service := sharedSkillFixture(t, []string{"antigravity"}, true, firstSource)
+	for _, shared := range []bool{false, true} {
+		rejectsUnreadableSkill(t, shared)
+	}
+}
+
+func rejectsUnreadableSkill(t *testing.T, shared bool) {
+	root, loader, service := sharedSkillFixture(t, []string{"antigravity"}, shared, firstSource)
 	for _, content := range []string{"# no metadata\n", "---\nname: first\ndescription: []\n---\n", "# absent"} {
 		file := filepath.Join(loader.packages[firstSource].root, "skills/skill0/SKILL.md")
 		writeFixture(t, file, []byte(content), 0644)
@@ -252,8 +219,16 @@ func TestAntigravityRejectsUnreadableSkill(t *testing.T) {
 			}
 		}
 		before := hashProjectTree(t, root)
-		if _, err := service.Run(context.Background(), root, nil, realize.ModeApply); err == nil || !strings.Contains(err.Error(), firstSource) || !strings.Contains(err.Error(), "skills/skill0/SKILL.md") || !reflect.DeepEqual(before, hashProjectTree(t, root)) {
-			t.Fatalf("invalid shared skill: %v", err)
+		_, err := service.Run(context.Background(), root, nil, realize.ModeApply)
+		if err == nil {
+			t.Fatalf("invalid skill (shared %t) accepted", shared)
+		}
+		// The adapter refuses an Antigravity tree without SKILL.md before the
+		// source-level check runs.
+		named := strings.Contains(err.Error(), firstSource) && strings.Contains(err.Error(), "skills/skill0/SKILL.md") ||
+			content == "# absent" && !shared && strings.Contains(err.Error(), ".agent/skills/acr__example__first__skill0\" has no SKILL.md")
+		if !named || !reflect.DeepEqual(before, hashProjectTree(t, root)) {
+			t.Fatalf("invalid skill (shared %t): %v", shared, err)
 		}
 	}
 }
@@ -495,21 +470,6 @@ func TestAntigravityRefusesAliasHookNames(t *testing.T) {
 	}
 }
 
-func TestAntigravityRefusesCarriedCursorHooks(t *testing.T) {
-	root, loader, app := uninstallFixtureWithHooks(t, []string{"claude-code", "cursor"}, firstSource)
-	pkg := loader.packages[firstSource]
-	pkg.manifest.Artifacts.Rules = nil
-	loader.packages[firstSource] = pkg
-	initRepository(t, root)
-	realizeProject(t, app, root)
-	before := hashProjectTree(t, root)
-	for _, mode := range []realize.Mode{realize.ModeApply, realize.ModeCheck} {
-		if _, err := app.service.Run(context.Background(), root, []string{"antigravity"}, mode); err == nil || !strings.Contains(err.Error(), "Claude imports") || !reflect.DeepEqual(before, hashProjectTree(t, root)) {
-			t.Fatalf("carried Cursor/Claude duplicate in %s: %v", mode, err)
-		}
-	}
-}
-
 func TestAntigravityCoSelectsFreshnessWithCursorAndClaude(t *testing.T) {
 	root, _, service := sharedSkillFixture(t, []string{"claude-code", "cursor", "antigravity"}, false)
 	initRepository(t, root)
@@ -558,22 +518,29 @@ func TestAntigravityTemporaryDelegatedSelection(t *testing.T) {
 	}
 	realizeProject(t, app, root)
 	before = hashProjectTree(t, root)
-	for _, mode := range []realize.Mode{realize.ModeApply, realize.ModeCheck} {
-		_, err := app.service.Run(ctx, root, []string{"cursor"}, mode)
-		if err == nil || !strings.Contains(err.Error(), ".cursor/rules") || !reflect.DeepEqual(before, hashProjectTree(t, root)) {
-			t.Fatalf("duplicate after persisting Antigravity in %s: %v", mode, err)
-		}
+	// Cursor would read the skills and package rules Codex and Antigravity
+	// write, which the subset leaves out, so it is refused.
+	if _, err := app.service.Run(ctx, root, []string{"cursor"}, realize.ModeApply); err == nil || !strings.Contains(err.Error(), "--agent cursor also needs") || !reflect.DeepEqual(before, hashProjectTree(t, root)) {
+		t.Fatalf("cursor subset beside kept root rules: %v", err)
 	}
 }
 
-func TestAntigravityRealizeEnablesSharing(t *testing.T) {
+// Without sharedSkills, Antigravity writes its own .agent/skills tree, which
+// no other agent loads.
+func TestAntigravityWritesItsOwnSkillTree(t *testing.T) {
 	root, loader, service := sharedSkillFixture(t, []string{"antigravity"}, false, firstSource)
-	writeFixture(t, filepath.Join(loader.packages[firstSource].root, "skills/skill0/SKILL.md"), []byte("---\nname: skill0\ndescription: Example skill.\n---\n"), 0644)
+	writeFixture(t, filepath.Join(loader.packages[firstSource].root, "skills/skill0/SKILL.md"), []byte("---\nname: first\ndescription: Help with testing\n---\nSee skills/skill0/references/notes.md\n"), 0o644)
 	initRepository(t, root)
-	_, stderr, exit := runCLI(t, &Application{service: service}, "realize", "--project", root)
-	state, err := dependency.LoadState(root)
-	if exit != cli.ExitSuccess || err != nil || !state.Project.SharedSkills || strings.Count(stderr, "shared_skills_enabled") != 1 {
-		t.Fatalf("exit %d: %s, state %v, %v", exit, stderr, state.Project, err)
+	ctx := context.Background()
+	if _, err := service.Run(ctx, root, nil, realize.ModeApply); err != nil {
+		t.Fatal(err)
+	}
+	if got := string(readProjectFile(t, root, ".agent/skills/acr__example__first__skill0/SKILL.md")); !strings.Contains(got, "See .agent/skills/acr__example__first__skill0/references/notes.md") {
+		t.Fatalf("SKILL.md = %q", got)
+	}
+	requireExists(t, root, false, ".agents/skills/acr__example__first__skill0/SKILL.md")
+	if result, err := service.Run(ctx, root, nil, realize.ModeCheck); err != nil || result.Plan.HasChanges() {
+		t.Fatalf("repeat check: %v", err)
 	}
 }
 
@@ -593,6 +560,7 @@ func TestAntigravitySkippedHookRecovery(t *testing.T) {
 				t.Skip("Grok native hook projection is scoped to Linux and macOS")
 			}
 			root, loader, app := uninstallFixtureWithHooks(t, tc.agents, firstSource)
+			tc.want = strings.ReplaceAll(tc.want, "acr realize", "acr realize --project '"+root+"'")
 			pkg := loader.packages[firstSource]
 			hookPath := pkg.manifest.Artifacts.Hooks[0].Path
 			pkg.manifest.Artifacts.Rules = nil
@@ -652,10 +620,13 @@ func TestAntigravitySkippedHookRecovery(t *testing.T) {
 	}
 }
 
+// An Antigravity subset beside Claude Code and Cursor points the skipped
+// hooks at a full realization, which registers them for both: the Claude Code
+// copies stand down when Cursor runs them.
 func TestAntigravityMultipleCompanionRecovery(t *testing.T) {
 	ctx := context.Background()
-	for _, carried := range []string{"", "claude-code", "cursor"} {
-		t.Run("carried="+carried, func(t *testing.T) {
+	for _, carried := range [][]string{nil, {"claude-code"}, {"claude-code", "cursor"}} {
+		t.Run("carried="+strings.Join(carried, ","), func(t *testing.T) {
 			root, loader, app := uninstallFixtureWithHooks(t, []string{"antigravity", "claude-code", "cursor"}, firstSource)
 			pkg := loader.packages[firstSource]
 			pkg.manifest.Artifacts.Rules = nil
@@ -665,13 +636,19 @@ func TestAntigravityMultipleCompanionRecovery(t *testing.T) {
 				manifest.HookArtifact{ID: "prompt", Path: hookPath, Event: manifest.HookUserPromptSubmit})
 			loader.packages[firstSource] = pkg
 			initRepository(t, root)
-			if carried != "" {
-				if _, err := app.service.Run(ctx, root, []string{carried}, realize.ModeApply); err != nil {
+			if carried != nil {
+				if _, err := app.service.Run(ctx, root, carried, realize.ModeApply); err != nil {
 					t.Fatal(err)
 				}
 			}
 			for _, mode := range []realize.Mode{realize.ModeApply, realize.ModeCheck} {
 				result, err := app.service.Run(ctx, root, []string{"antigravity"}, mode)
+				if len(carried) == 2 {
+					if err == nil || !strings.Contains(err.Error(), "refresh both hook bindings") {
+						t.Fatalf("retained hook recovery: %v", err)
+					}
+					continue
+				}
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -695,17 +672,79 @@ func TestAntigravityMultipleCompanionRecovery(t *testing.T) {
 			if result, err := app.service.Run(ctx, root, nil, realize.ModeCheck); err != nil || result.Plan.HasChanges() {
 				t.Fatalf("recovered project is not current: %v", err)
 			}
-			for file, events := range map[string][]string{
-				".claude/settings.json": {"SessionEnd", "UserPromptSubmit", "CURSOR_VERSION"},
-				".cursor/hooks.json":    {"sessionEnd", "beforeSubmitPrompt"},
-			} {
+			for file, events := range map[string][]string{".cursor/hooks.json": {"sessionEnd", "beforeSubmitPrompt"}, ".claude/settings.json": {"SessionEnd", "UserPromptSubmit", "CURSOR_VERSION"}} {
 				config := string(readProjectFile(t, root, file))
 				for _, event := range events {
 					if !strings.Contains(config, event) {
-						t.Fatalf("%s missing %s", file, event)
+						t.Fatalf("%s lacks %s", file, event)
 					}
 				}
 			}
 		})
+	}
+}
+
+func TestAntigravityRefusesCarriedCursorHooks(t *testing.T) {
+	root, loader, app := uninstallFixtureWithHooks(t, []string{"claude-code", "cursor"}, firstSource)
+	pkg := loader.packages[firstSource]
+	pkg.manifest.Artifacts.Rules = nil
+	loader.packages[firstSource] = pkg
+	initRepository(t, root)
+	realizeProject(t, app, root)
+	before := hashProjectTree(t, root)
+	for _, mode := range []realize.Mode{realize.ModeApply, realize.ModeCheck} {
+		if _, err := app.service.Run(context.Background(), root, []string{"antigravity"}, mode); err == nil || !strings.Contains(err.Error(), "Claude imports") || !reflect.DeepEqual(before, hashProjectTree(t, root)) {
+			t.Fatalf("carried Cursor/Claude duplicate in %s: %v", mode, err)
+		}
+	}
+}
+
+func TestAntigravityRealizeEnablesSkills(t *testing.T) {
+	root, loader, service := sharedSkillFixture(t, []string{"antigravity"}, false, firstSource)
+	writeFixture(t, filepath.Join(loader.packages[firstSource].root, "skills/skill0/SKILL.md"), []byte("---\nname: skill0\ndescription: Example skill.\n---\n"), 0644)
+	initRepository(t, root)
+	_, stderr, exit := runCLI(t, &Application{service: service}, "realize", "--project", root)
+	state, err := dependency.LoadState(root)
+	if exit != 0 || err != nil || !state.Project.SharedSkills || strings.Count(stderr, "Enabled shared skills") != 1 {
+		t.Fatalf("exit %d: %s, state %v, %v", exit, stderr, state.Project, err)
+	}
+}
+
+func TestFirstInstallPreviewUsesSharedSkillLinkAtRuleLimit(t *testing.T) {
+	project, packageDir, state, m := realizationFixture(t)
+	m.Artifacts.Skills = []manifest.SkillArtifact{{ID: "guide", Path: "skills/guide"}}
+	writeFixture(t, filepath.Join(packageDir, "skills/guide/SKILL.md"), []byte("---\nname: guide\ndescription: Guide\n---\n"), 0644)
+	pkg := dependency.SetupPackage{Source: state.Project.Dependencies[0].Source, MaterializedPackage: dependency.MaterializedPackage{Root: packageDir, Manifest: m}}
+	root, err := os.OpenRoot(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	selection := adapter.Selection{Agents: []string{"codex", "antigravity"}}
+	const link = "See skills/guide/SKILL.md\n"
+	preview := func(padding int) []byte {
+		t.Helper()
+		writeFixture(t, filepath.Join(packageDir, "rules/guidance.md"), []byte(strings.Repeat("x", padding)+link), 0644)
+		out, err := FirstInstallRuleRoot(t.Context(), adapter.SnapshotFromRoot(root), selection, nil, pkg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	body := preview(0)
+	if !strings.Contains(string(body), ".agents/skills/") {
+		t.Fatalf("preview omitted the shared skill reference: %s", body)
+	}
+	padding := adapter.AntigravityRuleFileLimit - len(body)
+	if err := adapter.VerifyAntigravityRuleContent(preview(padding)); err != nil {
+		t.Fatalf("at the limit: %v", err)
+	}
+	// One byte over, realization keeps Codex's shorter native tree instead.
+	native := preview(padding + 1)
+	if err := adapter.VerifyAntigravityRuleContent(native); err != nil || !strings.Contains(string(native), ".codex/skills/") {
+		t.Fatalf("native fallback: %v: %s", err, native[len(native)-120:])
+	}
+	if err := adapter.VerifyAntigravityRuleContent(preview(padding + 2)); err == nil {
+		t.Fatal("accepted an oversized preview")
 	}
 }

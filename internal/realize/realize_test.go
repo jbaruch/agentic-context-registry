@@ -1784,3 +1784,28 @@ func TestPlannerAdoptsUnownedOutputAlreadyHoldingRenderedBytes(t *testing.T) {
 		}
 	})
 }
+
+func TestEditedCursorRuleConflictsGroupPaths(t *testing.T) {
+	root := t.TempDir()
+	var previous []Target
+	for _, id := range []string{"first", "second"} {
+		filename := ".cursor/rules/" + id + ".mdc"
+		previous = append(previous, testTarget(filename, "original", OwnershipGenerated))
+		writeFile(t, root, filename, "owner edit")
+	}
+	_, runErr := newEngine(newPlanner(fakeGitInspector{})).Run(root, testLedger(previous...), nil, ModeApply, nil)
+	var err *ConflictError
+	if !errors.As(runErr, &err) {
+		t.Fatalf("expected migration conflicts: %v", runErr)
+	}
+	for _, target := range previous {
+		if got := readFile(t, root, target.Path); got != "owner edit" {
+			t.Fatalf("modified %s: %q", target.Path, got)
+		}
+	}
+	for _, message := range []string{err.Error(), err.TextMessage()} {
+		if !strings.Contains(message, "2 edited Cursor rules") || strings.Count(message, "acr realize") != 1 || strings.Contains(message, "\n") || !strings.Contains(message, "first.mdc") || !strings.Contains(message, "second.mdc") {
+			t.Fatalf("ungrouped conflicts: %s", message)
+		}
+	}
+}

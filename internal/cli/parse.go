@@ -78,7 +78,7 @@ var commandSpecs = map[Command]commandSpec{
 	},
 	CommandInit: {
 		command:             CommandInit,
-		usage:               "acr init [--agent NAME] [--freshness POLICY] [--track] [--shared-skills] [--non-interactive] [--dry-run]",
+		usage:               "acr init [--agent NAME] [--freshness POLICY] [--track] [--non-interactive] [--dry-run]",
 		summary:             "Set up or change this project’s agents",
 		allowDryRun:         true,
 		allowTrack:          true,
@@ -88,7 +88,7 @@ var commandSpecs = map[Command]commandSpec{
 	},
 	CommandInstall: {
 		command:             CommandInstall,
-		usage:               "acr install [SOURCE[@VERSION] | PATH] [--hold | --pin | --if-missing] [--agent NAME] [--freshness POLICY] [--shared-skills] [--non-interactive] [--lock-only] [--dry-run]",
+		usage:               "acr install [SOURCE[@VERSION] | PATH] [--hold | --pin | --if-missing] [--agent NAME] [--freshness POLICY] [--non-interactive] [--lock-only] [--dry-run]",
 		summary:             "Install a package or all dependencies in agents.yaml",
 		maximumArguments:    1,
 		allowDryRun:         true,
@@ -229,7 +229,6 @@ type parsedFlags struct {
 	dryRun            bool
 	lockOnly          bool
 	track             bool
-	sharedSkills      bool
 	nonInteractive    bool
 	agents            []string
 	freshness         FreshnessPolicy
@@ -291,7 +290,6 @@ func parseInvocation(command Command, args []string, capture ...*commandLine) (I
 		DryRun:                 flags.dryRun,
 		LockOnly:               flags.lockOnly,
 		Track:                  flags.track,
-		SharedSkills:           flags.sharedSkills,
 		NonInteractive:         flags.nonInteractive,
 		IfMissing:              flags.ifMissing,
 		Agents:                 flags.agents,
@@ -643,14 +641,6 @@ func parseFlags(spec commandSpec, args []string) (parsedFlags, []string, error) 
 				return parsedFlags{}, nil, usageError("--lock-only does not accept a value\nremove the value")
 			}
 			flags.lockOnly = true
-		case "--shared-skills":
-			if spec.command != CommandInit && spec.command != CommandInstall {
-				return parsedFlags{}, nil, unsupportedFlagError(spec, name)
-			}
-			if hasInlineValue {
-				return parsedFlags{}, nil, usageError("--shared-skills does not accept a value\nremove the value")
-			}
-			flags.sharedSkills = true
 		case "--track":
 			if !spec.allowTrack {
 				return parsedFlags{}, nil, unsupportedFlagError(spec, name)
@@ -975,16 +965,13 @@ func helpFor(command Command) string {
 		}
 	}
 	if spec.allowLockOnly {
-		builder.WriteString("  --lock-only         Skip native output changes. Run 'acr realize' later.\n")
+		builder.WriteString("  --lock-only         Update dependency state and defer native output changes.\n")
 		switch command {
 		case CommandInstall:
 			builder.WriteString("                      Local installs still authorize the source directory.\n")
 		case CommandUninstall:
 			builder.WriteString("                      Still revoke local authorization or delete the vendor tree.\n")
 		}
-	}
-	if command == CommandInit || command == CommandInstall {
-		builder.WriteString("  --shared-skills     Enable shared plugin skills in .agents/skills\n")
 	}
 	if spec.allowTrack {
 		builder.WriteString("  --track             Opt into committing realized files; never stage files automatically\n")

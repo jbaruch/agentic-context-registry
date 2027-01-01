@@ -10,6 +10,9 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 )
 
+// GrokSkillsRoot is the private skill tree owned by Grok.
+const GrokSkillsRoot = ".grok/skills"
+
 // SkillFile is a projected file in a native skill tree.
 type SkillFile struct {
 	Owner   OwnerRef

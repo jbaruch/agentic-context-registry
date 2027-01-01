@@ -7,11 +7,13 @@ import (
 	"encoding/json"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/jbaruch/agentic-context-registry/internal/adaptertest"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/migrate"
@@ -386,6 +388,32 @@ func TestNonInteractiveIsNotAcceptance(t *testing.T) {
 	}
 }
 
+// A Cursor-only consumer has no peer that needs AGENTS.md, so Cursor keeps
+// the rule in its own .mdc file and the report must name that file.
+func TestCursorOnlyFinalizeNamesTheNativeRule(t *testing.T) {
+	project := reviewedConsumer(t)
+	if err := os.RemoveAll(filepath.Join(project, ".claude")); err != nil {
+		t.Fatal(err)
+	}
+	application := reviewedCoexistence(t, project)
+	preview := reviewedPreview(t, application, project)
+	stdout, stderr, exitCode := runCLI(t, application, reviewedArgs(project, "--finalize", "--accept-reviewed-changes", preview.Acceptance.Token)...)
+	if exitCode != cli.ExitSuccess || stderr != "" {
+		t.Fatalf("accepted finalize exit = %d, stderr = %q", exitCode, stderr)
+	}
+	const replacement = ".cursor/rules/acr__example__alpha__always-rule.mdc"
+	readProjectFile(t, project, replacement)
+	for _, record := range decodeAcceptanceEnvelope(t, stdout).Result.Removed {
+		if record.Path == reviewedRuleNative {
+			if record.Replacement != replacement {
+				t.Fatalf("replacement = %q, want %q", record.Replacement, replacement)
+			}
+			return
+		}
+	}
+	t.Fatalf("%s was not removed", reviewedRuleNative)
+}
+
 // TestAcceptedReviewedChangesFinalizeAndStayReported is the accepted cutover:
 // the exact reviewed differences finalize, only Tessl output is removed, and
 // the differences are still reported as differences.
@@ -434,8 +462,8 @@ func TestAcceptedReviewedChangesFinalizeAndStayReported(t *testing.T) {
 	for _, record := range report.Removed {
 		if record.Path == ".cursor/rules/tessl__rule__example__alpha__always-rule.mdc" {
 			removedNative = true
-			if record.Replacement == "" {
-				t.Fatalf("the accepted rule's removal names no ACR replacement: %+v", record)
+			if record.Replacement != "AGENTS.md" {
+				t.Fatalf("expected the accepted rule to point to its Cursor root block: %+v", record)
 			}
 		}
 	}
@@ -596,6 +624,7 @@ func TestAcceptanceIsBoundToTheResolvedReplacement(t *testing.T) {
 // TestAcceptanceNeverClearsAnUnrelatedGate is the containment contract: a
 // valid acceptance answers the reviewed differences and nothing else.
 func TestAcceptanceNeverClearsAnUnrelatedGate(t *testing.T) {
+	adaptertest.DisableCursorImports(t)
 	for name, test := range map[string]struct {
 		seed func(*testing.T, string)
 		code string

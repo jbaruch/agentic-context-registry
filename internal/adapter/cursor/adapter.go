@@ -19,7 +19,7 @@ const SkillsRoot = ".cursor/skills"
 
 const (
 	adapterID      = "cursor"
-	adapterVersion = "1.1.2"
+	adapterVersion = "1.3.0"
 	hooksPath      = ".cursor/hooks.json"
 )
 
@@ -37,6 +37,31 @@ type Adapter struct {
 	StandDown []string
 	// FreshnessStandDown names hosts already served by another advisory.
 	FreshnessStandDown []string
+	// Skills names another realized tree Cursor loads package skills from,
+	// so it writes no .cursor/skills copy. Empty writes .cursor/skills.
+	Skills    string
+	rootRules bool
+}
+
+// WithRootRules uses the package rules a companion delivers in AGENTS.md.
+func (candidate Adapter) WithRootRules() adapter.Adapter {
+	candidate.rootRules = true
+	return candidate
+}
+
+func (candidate Adapter) rules(pkg adapter.Package) []manifest.RuleArtifact {
+	if candidate.rootRules {
+		return nil
+	}
+	return pkg.Manifest.Artifacts.Rules
+}
+
+// SkillsRoot is the tree Cursor loads package skills from.
+func (candidate Adapter) SkillsRoot() string {
+	if candidate.Skills == "" {
+		return SkillsRoot
+	}
+	return candidate.Skills
 }
 
 // New returns the Cursor adapter.
@@ -75,7 +100,7 @@ func (Adapter) SupportedArtifacts() []adapter.ArtifactKind {
 func (Adapter) SupportedEvents() []manifest.HookEvent { return adapter.SortedEvents() }
 
 func (candidate Adapter) Plan(_ context.Context, request adapter.PlanRequest) (adapter.NativePlan, error) {
-	items, hookCount, err := planGeneratedFiles(request.Packages)
+	items, hookCount, err := candidate.planGeneratedFiles(request.Packages)
 	if err != nil {
 		return adapter.NativePlan{}, err
 	}
@@ -95,11 +120,20 @@ func (candidate Adapter) Plan(_ context.Context, request adapter.PlanRequest) (a
 	return adapter.NativePlan{Adapter: candidate.Descriptor(), Items: items}, nil
 }
 
-func planGeneratedFiles(packages []adapter.Package) ([]adapter.PlanItem, int, error) {
+func (candidate Adapter) planGeneratedFiles(packages []adapter.Package) ([]adapter.PlanItem, int, error) {
 	var items []adapter.PlanItem
 	hookCount := 0
+	if candidate.SkillsRoot() == SkillsRoot {
+		files, err := adapter.ProjectSkillFiles(packages, SkillsRoot)
+		if err != nil {
+			return nil, 0, err
+		}
+		for _, file := range files {
+			items = append(items, adapter.PlanItem{Owner: file.Owner, Target: file.Target, Kind: adapter.OutputGeneratedFile, Mode: file.Mode})
+		}
+	}
 	for _, pkg := range adapter.SortedPackages(packages) {
-		for _, rule := range sortedRules(pkg.Manifest.Artifacts.Rules) {
+		for _, rule := range candidate.rules(pkg) {
 			name, err := adapter.NativeArtifactFilename(pkg.Source, rule.ID, ".mdc")
 			if err != nil {
 				return nil, 0, err
@@ -108,29 +142,6 @@ func planGeneratedFiles(packages []adapter.Package) ([]adapter.PlanItem, int, er
 				Owner:  adapter.OwnerRef{Source: pkg.Source, ArtifactID: rule.ID, SourcePath: rule.Path, Kind: adapter.ArtifactRule},
 				Target: path.Join(".cursor/rules", name), Kind: adapter.OutputGeneratedFile, Mode: 0o644,
 			})
-		}
-		skills := append([]manifest.SkillArtifact(nil), pkg.Manifest.Artifacts.Skills...)
-		sort.SliceStable(skills, func(left, right int) bool { return skills[left].ID < skills[right].ID })
-		for _, skill := range skills {
-			name, err := adapter.NativeArtifactName(pkg.Source, skill.ID)
-			if err != nil {
-				return nil, 0, err
-			}
-			files, err := adapter.ReadPackageTree(pkg, skill.Path)
-			if err != nil {
-				return nil, 0, fmt.Errorf("read skill %q from %s: %w", skill.ID, pkg.Source, err)
-			}
-			for _, file := range files {
-				relative := strings.TrimPrefix(strings.TrimPrefix(file.Path, skill.Path), "/")
-				mode := fs.FileMode(0o644)
-				if file.Mode.Perm()&0o111 != 0 {
-					mode = 0o755
-				}
-				items = append(items, adapter.PlanItem{
-					Owner:  adapter.OwnerRef{Source: pkg.Source, ArtifactID: skill.ID, SourcePath: file.Path, Kind: adapter.ArtifactSkill},
-					Target: path.Join(SkillsRoot, name, relative), Kind: adapter.OutputGeneratedFile, Mode: mode,
-				})
-			}
 		}
 		for _, script := range adapter.SortedScripts(pkg.Manifest.Artifacts.Scripts) {
 			name, err := adapter.NativeArtifactName(pkg.Source, script.ID)
@@ -166,10 +177,4 @@ func nativeEvent(event manifest.HookEvent) (string, bool) {
 	}
 	value, ok := values[event]
 	return value, ok
-}
-
-func sortedRules(values []manifest.RuleArtifact) []manifest.RuleArtifact {
-	result := append([]manifest.RuleArtifact(nil), values...)
-	sort.SliceStable(result, func(left, right int) bool { return result[left].ID < result[right].ID })
-	return result
 }

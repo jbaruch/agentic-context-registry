@@ -26,7 +26,7 @@ func TestKilledHookKeepsSavedNotice(t *testing.T) {
 			t.Fatal(err)
 		}
 		cmd := exec.Command("/bin/bash", hook, "--policy", "install")
-		cmd.Env = append(os.Environ(), "ACR_STATE_HOME="+filepath.Dir(hook), "ACR_BIN="+acr)
+		cmd.Env = append(os.Environ(), "GROK_HOOK_EVENT=", "ACR_STATE_HOME="+filepath.Dir(hook), "ACR_BIN="+acr)
 		cmd.Stdout = writer
 		if err := cmd.Start(); err != nil {
 			t.Fatal(err)
@@ -100,7 +100,7 @@ func TestSlowOutputStillRunsTheCheck(t *testing.T) {
 			reader.Close()
 		}
 		cmd := exec.Command("/bin/bash", hook, "--policy", "install")
-		cmd.Env = append(os.Environ(), "ACR_STATE_HOME="+filepath.Dir(hook), "ACR_BIN="+child)
+		cmd.Env = append(os.Environ(), "GROK_HOOK_EVENT=", "ACR_STATE_HOME="+filepath.Dir(hook), "ACR_BIN="+child)
 		cmd.Stdout = writer
 		if err := cmd.Run(); err != nil {
 			t.Fatal(err)

@@ -43,7 +43,7 @@ func TestBuiltRealizeStopsStalledGitInspection(t *testing.T) {
 				writeProjectText(t, project.root, gitExcludePath, "keep-*.local\n")
 				project.runBinary(binary, 0, "install", "file:"+source, "--agent", "cursor", "--freshness", "none", "--non-interactive", "--lock-only")
 				runDocsGit(t, project.root, "add", "--", "agents.yaml")
-				if _, err := os.Stat(project.path(".cursor/rules/acr__local__example__boundaries.mdc")); !errors.Is(err, os.ErrNotExist) {
+				if _, err := os.Stat(project.path(".cursor/skills/acr__local__example__advocate/SKILL.md")); !errors.Is(err, os.ErrNotExist) {
 					t.Fatalf("fixture must require a generated output write: %v", err)
 				}
 

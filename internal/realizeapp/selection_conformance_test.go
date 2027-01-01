@@ -9,7 +9,6 @@ package realizeapp
 import (
 	"fmt"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 
@@ -27,6 +26,7 @@ import (
 // realization and the predicate disagree, so a refusal added to realization
 // without the predicate cannot go unnoticed.
 func TestSelectionPredicateMatchesRealization(t *testing.T) {
+	ctx := isolatedSkillContext(t)
 	agents := []string{"antigravity", "claude-code", "codex", "cursor", "grok", "copilot"}
 	layouts := map[string]map[string]string{
 		"no instruction files": {},
@@ -61,25 +61,21 @@ func TestSelectionPredicateMatchesRealization(t *testing.T) {
 						writeFixture(t, filepath.Join(projectRoot, name), []byte(content), 0o644)
 					}
 
-					// Antigravity loads skills only from the shared tree, which realize turns on.
-					conflicts := adapter.Selection{Agents: selected, SharedSkills: shared || slices.Contains(selected, "antigravity"), Rules: true, Skills: true}.Conflicts()
 					snapshot, err := adapter.NewRootSnapshot(projectRoot)
 					if err != nil {
 						t.Fatal(err)
 					}
-					hosts, err := adapter.RuleHostConflicts(snapshot, selected, preserve.NewCompiler(), nil)
+					conflicts, err := adapter.RuleHostConflicts(snapshot, selected, preserve.NewCompiler(), nil, nil)
+					layout, _ := ProjectSkillLayout(ctx, selected, shared, true)
+					conflicts = append(conflicts, layout.DuplicateSkills()...)
 					if closeErr := snapshot.Close(); err != nil || closeErr != nil {
 						t.Fatal(err, closeErr)
 					}
-					conflicts = append(conflicts, hosts...)
 
 					application := &Application{service: NewService(fixtureLoader{root: packageRoot, manifest: value}), fallback: cli.UnavailableApplication{}}
 					_, stderr, exitCode := runCLI(t, application, "realize", "--project", projectRoot)
 					if refused := exitCode != cli.ExitSuccess; refused != (len(conflicts) != 0) {
 						t.Fatalf("realize exit = %d, predicate conflicts = %v, stderr = %q", exitCode, conflicts, stderr)
-					}
-					if enabled := strings.Contains(stderr, "shared_skills_enabled"); enabled != (!shared && len(conflicts) == 0 && slices.Contains(selected, "antigravity")) {
-						t.Fatalf("sharing notice = %t, stderr = %q", enabled, stderr)
 					}
 					if len(conflicts) != 0 {
 						refusals++

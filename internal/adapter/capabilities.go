@@ -18,11 +18,17 @@ const CodeUnsupportedAdapterCapability = "unsupported_adapter_capability"
 // CodeHookSkipped identifies a hook whose event has no native equivalent.
 const CodeHookSkipped = "adapter_hook_skipped"
 
+const CodeSkillLayout = "skill_layout"
+
 // IsBuiltinFreshnessHook distinguishes the synthetic advisory from package hooks.
 func IsBuiltinFreshnessHook(source, id, path string) bool {
-	return source == "github:jbaruch/agentic-context-registry" &&
-		id == "freshness-session-start" && path == "internal/freshness/session-start.sh"
+	return source == builtinFreshnessSource && id == builtinFreshnessID && path == "internal/freshness/session-start.sh"
 }
+
+const (
+	builtinFreshnessSource = "github:jbaruch/agentic-context-registry"
+	builtinFreshnessID     = "freshness-session-start"
+)
 
 // UnsupportedCombination names one (adapter, source, artifact, event)
 // pairing a selected adapter cannot realize. Event is empty for non-hook
@@ -54,6 +60,12 @@ func (err *UnsupportedError) Error() string {
 	return CodeUnsupportedAdapterCapability + ": " + err.TextMessage()
 }
 func (err *UnsupportedError) TextMessage() string {
+	// Only the size stops Antigravity; the per-rule count would repeat it.
+	if IsAntigravitySizeNote(err.SelectionNote) && !slices.ContainsFunc(err.Combinations, func(c UnsupportedCombination) bool {
+		return c.Code != string(ConflictAntigravityRuleContent)
+	}) {
+		return strings.Join(append([]string{err.SelectionNote}, err.Choices...), "\n")
+	}
 	type group struct {
 		counts   map[ArtifactKind]int
 		sources  map[string]bool
@@ -95,22 +107,23 @@ func (err *UnsupportedError) TextMessage() string {
 				label += " (" + strings.Join(events, ", ") + ")"
 			}
 			kinds = append(kinds, label)
-			if len(err.Choices) > 0 {
-				continue
-			}
+			// A specific remedy can keep every agent, so it precedes any choices.
 			if remedies := g.remedies[kind]; len(remedies) > 0 {
 				steps.Add(remedies...)
+				continue
+			}
+			if len(err.Choices) > 0 {
 				continue
 			}
 			step := err.Guidance
 			if id == "antigravity" && step == "" {
 				switch kind {
 				case ArtifactRule:
-					step = "Antigravity needs a companion agent that writes rules to root AGENTS.md (Codex or Claude Code)."
+					step = "Select a compatible companion agent for Antigravity."
 				case ArtifactScript:
 					step = "Antigravity needs a companion agent that delivers standalone scripts (Codex, Claude Code or Cursor)."
 				case ArtifactSkill:
-					step = "Run acr realize without --agent to configure shared skills."
+					step = "Include the skill in a directory Antigravity loads."
 				}
 			}
 			if step == "" {
@@ -118,11 +131,7 @@ func (err *UnsupportedError) TextMessage() string {
 			}
 			steps.Add(step)
 		}
-		format := "%s cannot load %s from %s."
-		if id == "cursor" && len(kinds) == 1 && slices.ContainsFunc(err.Combinations, func(c UnsupportedCombination) bool { return c.Code == string(ConflictCursorRules) }) {
-			format = "%s would load %s from %s twice."
-		}
-		lines = append(lines, diagnostic.Textf(format, id, strings.Join(kinds, ", "), strings.Join(slices.Sorted(maps.Keys(g.sources)), ", ")))
+		lines = append(lines, diagnostic.Textf("%s cannot load %s from %s.", id, strings.Join(kinds, ", "), strings.Join(slices.Sorted(maps.Keys(g.sources)), ", ")))
 	}
 	if err.Skills > 0 {
 		label := "skills"

@@ -3,10 +3,10 @@ package dependency
 import (
 	"errors"
 	"fmt"
-	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"os"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
 	"go.yaml.in/yaml/v4"
 )

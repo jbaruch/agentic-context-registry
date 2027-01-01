@@ -21,7 +21,8 @@ type Selection struct {
 	Agents    []string
 	Freshness string
 	Track     bool
-	// SharedSkills records the stored layout or an explicit opt-in during init.
+	// SharedSkills is the stored shared skill layout. Stored reports it and
+	// Apply preserves it.
 	SharedSkills bool
 }
 
@@ -76,6 +77,7 @@ func Initialize(ctx context.Context, root string, selection Selection, dryRun bo
 	agents := append([]string(nil), selection.Agents...)
 	sort.Strings(agents)
 	var sharingNotice cli.Notice
+	var sharedSkills bool
 	var checked []realize.StateFile
 	var checkedMigration instructionMigration
 	var before []realize.StateFile
@@ -96,10 +98,6 @@ func Initialize(ctx context.Context, root string, selection Selection, dryRun bo
 				return dependency.State{}, Result{}, instructionMigration{}, err
 			}
 		}
-		if selection.SharedSkills {
-			state.Project.SharedSkills = true
-			state.Project.SchemaVersion = max(state.Project.SchemaVersion, dependency.SharedSkillsSchemaVersion)
-		}
 		if check != nil {
 			if checked == nil {
 				checked, checkedMigration = files, migration
@@ -109,13 +107,16 @@ func Initialize(ctx context.Context, root string, selection Selection, dryRun bo
 				if err := check(ctx, root, &state, migration.prose, migration.hosts); err != nil {
 					return dependency.State{}, Result{}, instructionMigration{}, err
 				}
+				sharedSkills = state.Project.SharedSkills
 				agents = state.Project.Agents
 			} else if !reflect.DeepEqual(checked, files) || !reflect.DeepEqual(checkedMigration, migration) {
 				return dependency.State{}, Result{}, instructionMigration{}, errors.New("project state changed during setup preflight. Retry acr init")
 			}
+			// The layout check runs once, so later passes reuse its decision.
+			state.Project.SharedSkills = sharedSkills
 		}
-		if state.Project.SharedSkills && !project.SharedSkills {
-			sharingNotice, err = dependency.SharedSkillsNotice(files[0].BeforeContent, dryRun)
+		if state.Project.SharedSkills != project.SharedSkills {
+			sharingNotice, err = dependency.SharedSkillsNotice(files[0].BeforeContent, state.Project.SharedSkills, dryRun)
 			if err != nil {
 				return dependency.State{}, Result{}, instructionMigration{}, err
 			}
@@ -166,7 +167,6 @@ func Initialize(ctx context.Context, root string, selection Selection, dryRun bo
 	}
 	state.Project.Agents = agents
 	if sharingNotice.Code != "" {
-		state.Project.SharedSkills = true
 		state.Project.SchemaVersion = max(state.Project.SchemaVersion, dependency.SharedSkillsSchemaVersion)
 	}
 	state.Project.Freshness = selection.Freshness

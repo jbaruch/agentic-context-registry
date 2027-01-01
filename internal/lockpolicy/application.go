@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"io"
 	"os"
 	"os/exec"
@@ -14,6 +13,7 @@ import (
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/freshness"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
 )
@@ -52,14 +52,14 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 	root, err := realize.OpenProjectRoot(invocation.ProjectDirectory)
 	if err != nil {
 		result, commandErr := application.inner.Execute(ctx, invocation)
-		return result, applyError(commandErr, err)
+		return result, applyError(commandErr, err, invocation.ProjectDirectory)
 	}
 	defer root.Close()
 	// State the command cannot load is the command's to refuse.
 	before, _, beforeErr := dependency.LoadRootStateFiles(root)
 	result, commandErr := application.inner.Execute(ctx, invocation)
 	if err := realize.VerifyProjectRoot(root); err != nil {
-		return result, applyError(commandErr, err)
+		return result, applyError(commandErr, err, invocation.ProjectDirectory)
 	}
 	after, files, err := dependency.LoadRootStateFiles(root)
 	if err != nil {
@@ -71,7 +71,7 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 			retry := cli.RecoveryCommand(ctx, invocation.Command, nil)
 			return result, cli.NewActionableError(*failure).WithMessage("Could not load %s: %s\nFix the YAML, then run %s.", dependency.ProjectFilename, repeated, retry)
 		}
-		return result, applyError(commandErr, err)
+		return result, applyError(commandErr, err, invocation.ProjectDirectory)
 	}
 	// Resolution can now fail before first-install setup is stored. Report an
 	// existing malformed ignore block alongside that error without writing it.
@@ -81,6 +81,9 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 		file, exists, readErr := realize.ReadRootStateFile(root, IgnorePath)
 		if readErr == nil && exists {
 			_, readErr = Rewrite(file.Content, invocation.Freshness == cli.FreshnessInstall && !invocation.Track)
+		}
+		if errors.Is(readErr, errMarkers) {
+			readErr = diagnostic.WithAdvice(readErr, "apply the repaired lockfile rule with "+cli.ProjectCommand(invocation.ProjectDirectory, "acr", "init"))
 		}
 		return result, withPolicyDiagnostic(commandErr, readErr)
 	}
@@ -106,14 +109,14 @@ func (application *Application) Execute(ctx context.Context, invocation cli.Invo
 		}
 	}
 	result.Notices = append(result.Notices, notices...)
-	return result, applyError(commandErr, err)
+	return result, applyError(commandErr, err, invocation.ProjectDirectory)
 }
 
-func applyError(commandErr, policyErr error) error {
+func applyError(commandErr, policyErr error, projectDirectory string) error {
 	if policyErr == nil || errors.Is(commandErr, dependency.ErrMissingProjectWithLock) && errors.Is(policyErr, dependency.ErrMissingProjectWithLock) {
 		return commandErr
 	}
-	const fix = "resolve that and run 'acr init' to apply it"
+	fix := "resolve that and run '" + cli.ProjectCommand(projectDirectory, "acr", "init") + "' to apply it"
 	const prefix = "ACR could not apply the lockfile ignore rule: "
 	policyErr = diagnostic.WithAdvice(fmt.Errorf(prefix+"%w", policyErr), fix)
 	if commandErr == nil {
@@ -234,7 +237,7 @@ func conflicts(ctx context.Context, projectDirectory, policy string, ignore bool
 			bytes.HasPrefix(exit.Stderr, []byte("fatal: not a git repository (or any ")) {
 			return nil, nil
 		}
-		failure := diagnostic.WithAdvice(fmt.Errorf("could not inspect the Git checkout for lockfile policy conflicts: %w", err), "restore Git access and run 'acr init' to retry")
+		failure := diagnostic.WithAdvice(fmt.Errorf("could not inspect the Git checkout for lockfile policy conflicts: %w", err), "restore Git access and run '"+cli.ProjectCommand(projectDirectory, "acr", "init")+"' to retry")
 		return []cli.Notice{{Code: "git_access_failed", Message: failure.Error(), TextMessage: diagnostic.AdviceText(failure)}}, nil
 	}
 	if strings.TrimSpace(string(worktree)) == "false" {
@@ -256,18 +259,18 @@ func conflicts(ctx context.Context, projectDirectory, policy string, ignore bool
 		}
 		if directory.ignores {
 			return []cli.Notice{{Code: CodeConflict, Message: fmt.Sprintf(
-				"%s excludes the whole %s directory, and Git cannot re-include a file whose parent directory is excluded, so %s stays ignored although it is this project's reviewed pin and has to be committed (freshness %s). ACR did not edit that rule: narrow it so it no longer matches the directory, for example to '%s/*' followed by '!%s' and '!%s', then run 'acr init'.",
-				directory.location, path.Dir(dependency.LockFilename), dependency.LockFilename, policy, path.Dir(dependency.LockFilename), dependency.LockFilename, IgnorePath)}}, nil
+				"%s excludes the whole %s directory, and Git cannot re-include a file whose parent directory is excluded, so %s stays ignored although it is this project's reviewed pin and has to be committed (freshness %s). ACR did not edit that rule: narrow it so it no longer matches the directory, for example to '%s/*' followed by '!%s' and '!%s', then run '%s'.",
+				directory.location, path.Dir(dependency.LockFilename), dependency.LockFilename, policy, path.Dir(dependency.LockFilename), dependency.LockFilename, IgnorePath, cli.ProjectCommand(projectDirectory, "acr", "init"))}}, nil
 		}
 		return []cli.Notice{{Code: CodeConflict, Message: fmt.Sprintf(
-			"%s ignores %s, but this project's lock is the reviewed pin and has to be committed (freshness %s). ACR did not edit that rule: remove it, then run 'acr init'.",
-			lock.location, dependency.LockFilename, policy)}}, nil
+			"%s ignores %s, but this project's lock is the reviewed pin and has to be committed (freshness %s). ACR did not edit that rule: remove it, then run '%s'.",
+			lock.location, dependency.LockFilename, policy, cli.ProjectCommand(projectDirectory, "acr", "init"))}}, nil
 	}
 	var notices []cli.Notice
 	if lock.location != "" && !lock.ignores {
 		notices = append(notices, cli.Notice{Code: CodeConflict, Message: fmt.Sprintf(
-			"%s keeps %s out of Git's ignore rules, but freshness install rewrites it every session and it must not be committed. ACR did not edit that rule: remove it, then run 'acr init'.",
-			lock.location, dependency.LockFilename)})
+			"%s keeps %s out of Git's ignore rules, but freshness install rewrites it every session and it must not be committed. ACR did not edit that rule: remove it, then run '%s'.",
+			lock.location, dependency.LockFilename, cli.ProjectCommand(projectDirectory, "acr", "init"))})
 	}
 	tracked, err := realize.TrackedPaths(ctx, projectDirectory, []string{dependency.LockFilename})
 	if err != nil {

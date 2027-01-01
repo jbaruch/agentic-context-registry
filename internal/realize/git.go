@@ -52,6 +52,20 @@ func WithoutGitExclusion(ctx context.Context) context.Context {
 	return context.WithValue(ctx, trackedRealizationKey{}, true)
 }
 
+type retiredCopiesKey struct{}
+
+// WithRetiredCopies lets the planner delete these tracked generated files
+// when they still match their record, as it deletes untracked ones. A tracked
+// realization uses it for skill copies its layout no longer writes.
+func WithRetiredCopies(ctx context.Context, paths map[string]bool) context.Context {
+	return context.WithValue(ctx, retiredCopiesKey{}, paths)
+}
+
+func retiredCopies(ctx context.Context) map[string]bool {
+	paths, _ := ctx.Value(retiredCopiesKey{}).(map[string]bool)
+	return paths
+}
+
 func skipsGitExclusion(ctx context.Context) bool {
 	return ctx.Value(trackedRealizationKey{}) == true
 }
@@ -431,7 +445,7 @@ func (state gitContext) legacyExcludeMarkers() ([]byte, []byte) {
 func (state gitContext) retainedExclusionNote(begin, end string) TransactionNote {
 	filename := filepath.Join(state.layout.info.Path, gitExcludeName)
 	return TransactionNote{Code: "ambiguous_legacy_git_exclusion", Path: gitExcludePath,
-		Message: fmt.Sprintf("Recover pending journals in their owning projects.\nRun 'acr realize' in every registered worktree and nested project that may own this block.\nOnly if no registered owner remains and no ACR command is running, delete the lines from '%s' through '%s' (inclusive) in '%s'.", begin, end, filename)}
+		Message: fmt.Sprintf("Recover pending journals in their owning projects.\nRun full realization in every registered worktree and nested project that may own this block.\nOnly if no registered owner remains and no ACR command is running, delete the lines from '%s' through '%s' (inclusive) in '%s'.", begin, end, filename)}
 }
 
 func ownedExcludeMarkers(worktreeID, prefix string) ([]byte, []byte) {

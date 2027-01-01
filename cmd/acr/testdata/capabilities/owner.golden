@@ -1,102 +1,13 @@
-unattended
-$ acr install --non-interactive
-exit 4
-stdout
-stderr
-acr install: antigravity cannot load 35 rules from jbaruch/coding-policy, jbaruch/software-factory.
-cursor would load 35 rules from jbaruch/coding-policy, jbaruch/software-factory twice.
-7 skills pending for Antigravity.
-Remove antigravity: acr init --agent claude-code --agent cursor --non-interactive --project '<project>'
-Then retry: acr install --agent claude-code --agent cursor --non-interactive --project '<project>'
-Nothing was written.
-
-TTY
-$ acr install
-exit 2
-stdout
-stderr
-antigravity cannot load 35 rules from jbaruch/coding-policy, jbaruch/software-factory.
-cursor would load 35 rules from jbaruch/coding-policy, jbaruch/software-factory twice.
-  - Configure the selected rule host to write root AGENTS.md. For Claude Code, import @AGENTS.md from CLAUDE.md.
-  - Select either Cursor or Antigravity. Cursor loads package rules twice when it also reads them from root AGENTS.md.
-Which agents should ACR keep?
-  1) claude-code+cursor [selected]
-Answer with a number or a name, or press Enter to accept the selection, or type cancel to stop: acr install: setup cancelled. Nothing was written.
-
-JSON
-$ acr install --json
-exit 4
-stdout
-stderr
-{"ok":false,"command":"install","error":{"code":"unsupported_adapter_capability","message":"antigravity cannot load 35 rules from jbaruch/coding-policy, jbaruch/software-factory.\ncursor would load 35 rules from jbaruch/coding-policy, jbaruch/software-factory twice.\n7 skills pending for Antigravity.\nRemove antigravity: acr init --agent claude-code --agent cursor --json --non-interactive --project '<project>'\nThen retry: acr install --agent claude-code --agent cursor --json --non-interactive --project '<project>'\nNothing was written.","combinations":[{"code":"antigravity_rule_host","adapter":"antigravity","source":"github:jbaruch/coding-policy","artifactId":"rule-01","kind":"rule"},{"code":"antigravity_rule_host","adapter":"antigravity","source":"github:jbaruch/coding-policy","artifactId":"rule-02","kind":"rule"},{"code":"antigravity_rule_host","adapter":"antigravity","source":"github:jbaruch/coding-policy","artifactId":"rule-03","kind":"rule"},{"code":"antigravity_rule_host","adapter":"antigravity","source":"github:jbaruch/coding-policy","artifactId":"rule-04","kind":"rule"},{"code":"antigravity_rule_host","adapter":"antigravity","source":"github:jbaruch/coding-policy","artifactId":"rule-05","kind":"rule"},{"code":"antigravity_rule_host","adapter":"antigravity","source":"github:jbaruch/coding-policy","artifactId":"rule-06","kind":"rule"},{"code":"antigravity_rule_host","adapter":"antigravity","source":"github:jbaruch/coding-policy","artifactId":"rule-07","kind":"rule"},{"code":"antigravity_rule_host","adapter":"antigravity","source":"github:jbaruch/coding-policy","artifactId":"rule-08","kind":"rule"},{"code":"antigravity_rule_host","adapter":"antigravity","source":"github:jbaruch/coding-policy","artifactId":"rule-09","kind":"rule"},{"code":"antigravity_rule_host","adapter":"antigravity","source":"github:jbaruch/coding-policy","artifactId":"rule-10","kind":"rule"},{"code":"antigravity_rule_host","adapter":"antigravity","source":"github:jbaruch/coding-policy","artifactId":"rule-11","kind":"rule"},{"code":"antigravity_rule_host","adapter":"antigravity","source":"github:jbaruch/coding-policy","artifactId":"rule-12","kind":"rule"},{"code":"antigravity_rule_host","adapter":"antigravity","source":"github:jbaruch/coding-policy","artifactId":"rule-13","kind":"rule"},{"code":"antigravity_rule_host","adapter":"antigravity","source":"github:jbaruch/coding-policy","artifactId":"rule-14","kind":"rule"},{"code":"antigravity_rule_host","adapter":"antigravity","source":"github:jbaruch/coding-policy","artifactId":"rule-15","kind":"rule"},{"code":"antigravity_rule_host","adapter":"antigravity","source":"github:jbaruch/coding-policy","artifactId":"rule-16","kind":"rule"},{"code":"antigravity_rule_host","adapter":"antigravity","source":"github:jbaruch/coding-policy","artifactId":"rule-17","kind":"rule"},{"code":"antigravity_rule_host","adapter":"antigravity","source":"github:jbaruch/coding-policy","artifactId":"rule-18","kind":"rule"},{"code":"antigravity_rule_host","adapter":"antigravity","source":"github:jbaruch/software-factory","artifactId":"rule-19","kind":"rule"},{"code":"antigravity_rule_host","adapter":"antigravity","source":"github:jbaruch/software-factory","artifactId":"rule-20","kind":"rule"},{"code":"antigravity_rule_host","adapter":"antigravity","source":"github:jbaruch/software-factory","artifactId":"rule-21","kind":"rule"},{"code":"antigravity_rule_host","adapter":"antigravity","source":"github:jbaruch/software-factory","artifactId":"rule-22","kind":"rule"},{"code":"antigravity_rule_host","adapter":"antigravity","source":"github:jbaruch/software-factory","artifactId":"rule-23","kind":"rule"},{"code":"antigravity_rule_host","adapter":"antigravity","source":"github:jbaruch/software-factory","artifactId":"rule-24","kind":"rule"},{"code":"antigravity_rule_host","adapter":"antigravity","source":"github:jbaruch/software-factory","artifactId":"rule-25","kind":"rule"},{"code":"antigravity_rule_host","adapter":"antigravity","source":"github:jbaruch/software-factory","artifactId":"rule-26","kind":"rule"},{"code":"antigravity_rule_host","adapter":"antigravity","source":"github:jbaruch/software-factory","artifactId":"rule-27","kind":"rule"},{"code":"antigravity_rule_host","adapter":"antigravity","source":"github:jbaruch/software-factory","artifactId":"rule-28","kind":"rule"},{"code":"antigravity_rule_host","adapter":"antigravity","source":"github:jbaruch/software-factory","artifactId":"rule-29","kind":"rule"},{"code":"antigravity_rule_host","adapter":"antigravity","source":"github:jbaruch/software-factory","artifactId":"rule-30","kind":"rule"},{"code":"antigravity_rule_host","adapter":"antigravity","source":"github:jbaruch/software-factory","artifactId":"rule-31","kind":"rule"},{"code":"antigravity_rule_host","adapter":"antigravity","source":"github:jbaruch/software-factory","artifactId":"rule-32","kind":"rule"},{"code":"antigravity_rule_host","adapter":"antigravity","source":"github:jbaruch/software-factory","artifactId":"rule-33","kind":"rule"},{"code":"antigravity_rule_host","adapter":"antigravity","source":"github:jbaruch/software-factory","artifactId":"rule-34","kind":"rule"},{"code":"antigravity_rule_host","adapter":"antigravity","source":"github:jbaruch/software-factory","artifactId":"rule-35","kind":"rule"},{"code":"cursor_rules","adapter":"cursor","source":"github:jbaruch/coding-policy","artifactId":"rule-01","kind":"rule"},{"code":"cursor_rules","adapter":"cursor","source":"github:jbaruch/coding-policy","artifactId":"rule-02","kind":"rule"},{"code":"cursor_rules","adapter":"cursor","source":"github:jbaruch/coding-policy","artifactId":"rule-03","kind":"rule"},{"code":"cursor_rules","adapter":"cursor","source":"github:jbaruch/coding-policy","artifactId":"rule-04","kind":"rule"},{"code":"cursor_rules","adapter":"cursor","source":"github:jbaruch/coding-policy","artifactId":"rule-05","kind":"rule"},{"code":"cursor_rules","adapter":"cursor","source":"github:jbaruch/coding-policy","artifactId":"rule-06","kind":"rule"},{"code":"cursor_rules","adapter":"cursor","source":"github:jbaruch/coding-policy","artifactId":"rule-07","kind":"rule"},{"code":"cursor_rules","adapter":"cursor","source":"github:jbaruch/coding-policy","artifactId":"rule-08","kind":"rule"},{"code":"cursor_rules","adapter":"cursor","source":"github:jbaruch/coding-policy","artifactId":"rule-09","kind":"rule"},{"code":"cursor_rules","adapter":"cursor","source":"github:jbaruch/coding-policy","artifactId":"rule-10","kind":"rule"},{"code":"cursor_rules","adapter":"cursor","source":"github:jbaruch/coding-policy","artifactId":"rule-11","kind":"rule"},{"code":"cursor_rules","adapter":"cursor","source":"github:jbaruch/coding-policy","artifactId":"rule-12","kind":"rule"},{"code":"cursor_rules","adapter":"cursor","source":"github:jbaruch/coding-policy","artifactId":"rule-13","kind":"rule"},{"code":"cursor_rules","adapter":"cursor","source":"github:jbaruch/coding-policy","artifactId":"rule-14","kind":"rule"},{"code":"cursor_rules","adapter":"cursor","source":"github:jbaruch/coding-policy","artifactId":"rule-15","kind":"rule"},{"code":"cursor_rules","adapter":"cursor","source":"github:jbaruch/coding-policy","artifactId":"rule-16","kind":"rule"},{"code":"cursor_rules","adapter":"cursor","source":"github:jbaruch/coding-policy","artifactId":"rule-17","kind":"rule"},{"code":"cursor_rules","adapter":"cursor","source":"github:jbaruch/coding-policy","artifactId":"rule-18","kind":"rule"},{"code":"cursor_rules","adapter":"cursor","source":"github:jbaruch/software-factory","artifactId":"rule-19","kind":"rule"},{"code":"cursor_rules","adapter":"cursor","source":"github:jbaruch/software-factory","artifactId":"rule-20","kind":"rule"},{"code":"cursor_rules","adapter":"cursor","source":"github:jbaruch/software-factory","artifactId":"rule-21","kind":"rule"},{"code":"cursor_rules","adapter":"cursor","source":"github:jbaruch/software-factory","artifactId":"rule-22","kind":"rule"},{"code":"cursor_rules","adapter":"cursor","source":"github:jbaruch/software-factory","artifactId":"rule-23","kind":"rule"},{"code":"cursor_rules","adapter":"cursor","source":"github:jbaruch/software-factory","artifactId":"rule-24","kind":"rule"},{"code":"cursor_rules","adapter":"cursor","source":"github:jbaruch/software-factory","artifactId":"rule-25","kind":"rule"},{"code":"cursor_rules","adapter":"cursor","source":"github:jbaruch/software-factory","artifactId":"rule-26","kind":"rule"},{"code":"cursor_rules","adapter":"cursor","source":"github:jbaruch/software-factory","artifactId":"rule-27","kind":"rule"},{"code":"cursor_rules","adapter":"cursor","source":"github:jbaruch/software-factory","artifactId":"rule-28","kind":"rule"},{"code":"cursor_rules","adapter":"cursor","source":"github:jbaruch/software-factory","artifactId":"rule-29","kind":"rule"},{"code":"cursor_rules","adapter":"cursor","source":"github:jbaruch/software-factory","artifactId":"rule-30","kind":"rule"},{"code":"cursor_rules","adapter":"cursor","source":"github:jbaruch/software-factory","artifactId":"rule-31","kind":"rule"},{"code":"cursor_rules","adapter":"cursor","source":"github:jbaruch/software-factory","artifactId":"rule-32","kind":"rule"},{"code":"cursor_rules","adapter":"cursor","source":"github:jbaruch/software-factory","artifactId":"rule-33","kind":"rule"},{"code":"cursor_rules","adapter":"cursor","source":"github:jbaruch/software-factory","artifactId":"rule-34","kind":"rule"},{"code":"cursor_rules","adapter":"cursor","source":"github:jbaruch/software-factory","artifactId":"rule-35","kind":"rule"}]}}
-
-realize
-$ acr realize
-exit 4
-stdout
-stderr
-acr realize: antigravity cannot load 35 rules from jbaruch/coding-policy, jbaruch/software-factory.
-cursor would load 35 rules from jbaruch/coding-policy, jbaruch/software-factory twice.
-7 skills pending for Antigravity.
-Remove antigravity: acr init --agent claude-code --agent cursor --non-interactive --project '<project>'
-Nothing was written. Then retry: acr realize --project '<project>'
-
-init
-$ acr init --agent claude-code --agent cursor --agent antigravity --non-interactive
-exit 4
-stdout
-stderr
-acr init: antigravity cannot load 35 rules from jbaruch/coding-policy, jbaruch/software-factory.
-cursor would load 35 rules from jbaruch/coding-policy, jbaruch/software-factory twice.
-7 skills pending for Antigravity.
-Remove antigravity: acr init --agent claude-code --agent cursor --non-interactive --freshness none --project '<project>'
-Nothing was written.
-
-keep Cursor
-$ acr init --agent claude-code --agent cursor --non-interactive
-exit 0
-stdout
-Replaced antigravity, claude-code, cursor with claude-code, cursor. Name every agent to keep.
-Selected agents in agents.yaml with freshness none:
-claude-code, cursor
-To load the locked plugins, run acr realize --non-interactive --project '<project>'
-stderr
-
-install with Cursor
+compatible rule hosts
 $ acr install --non-interactive
 exit 0
 stdout
-Dependency state is already current.
-Applied 52 realization change(s) for claude-code, cursor.
+Dependency state updated in agents.yaml and .agents/registry.lock.
+Updated 16 files for antigravity, claude-code, cursor.
 Wrote .agents/.gitignore and .agents/.acr-applied.json.
-.claude/ (7 items), .cursor/ (42 items), CLAUDE.md
-stderr
-local_dependency: github:jbaruch/coding-policy is installed from local path "../coding-policy" (authorized on this machine). Local dependency state is user/machine-specific
-do not commit this local row.
-local_dependency: github:jbaruch/software-factory is installed from local path "../software-factory" (authorized on this machine). Local dependency state is user/machine-specific
-do not commit this local row.
-
-keep Antigravity
-$ acr init --agent antigravity --agent codex --agent claude-code --shared-skills --non-interactive
-exit 0
-stdout
-Replaced claude-code, cursor with antigravity, claude-code, codex. Name every agent to keep.
-Selected agents in agents.yaml with freshness none:
-antigravity, claude-code, codex
-To load the locked plugins, run acr realize --non-interactive --project '<project>'
+.agents/ (7 items), .claude/ (7 items), AGENTS.md, CLAUDE.md
 stderr
 shared_skills_enabled: Enabled shared skills in agents.yaml for Antigravity.
-
-install with Antigravity
-$ acr install --non-interactive
-exit 0
-stdout
-Dependency state is already current.
-Applied 59 realization change(s) for antigravity, claude-code, codex.
-Wrote .agents/.acr-applied.json.
-.agents/ (7 items), .codex/ (7 items), AGENTS.md
-Removed: .cursor/ (42 items)
-stderr
 local_dependency: github:jbaruch/coding-policy is installed from local path "../coding-policy" (authorized on this machine). Local dependency state is user/machine-specific
 do not commit this local row.
 local_dependency: github:jbaruch/software-factory is installed from local path "../software-factory" (authorized on this machine). Local dependency state is user/machine-specific

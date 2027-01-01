@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
+	"github.com/jbaruch/agentic-context-registry/internal/adaptertest"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/freshness"
@@ -67,7 +68,7 @@ func (realizer *fakeRealizer) ApplyReconciled(context.Context, *os.Root, depende
 	return realizeapp.Result{}, errors.New("unexpected skills-sh transaction")
 }
 
-func (realizer *fakeRealizer) ApplyResolved(context.Context, string, dependency.ChangeResult, bool) (realizeapp.Result, error) {
+func (realizer *fakeRealizer) RefreshResolved(context.Context, string, dependency.ChangeResult) (realizeapp.Result, error) {
 	realizer.calls++
 	return realizer.result, realizer.err
 }
@@ -93,7 +94,7 @@ func TestInstallModeRestartRequiredFromPlan(t *testing.T) {
 		test := test
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
-			got := affectedAgents(test.plan, previous)
+			got := affectedAgents(realizeapp.Result{Plan: test.plan}, previous)
 			if strings.Join(got, ",") != strings.Join(test.want, ",") {
 				t.Fatalf("affectedAgents() = %#v, want %#v", got, test.want)
 			}
@@ -121,6 +122,37 @@ func TestInstallModeRestartRequiredFromPlan(t *testing.T) {
 	// Files changed without a version change, so the notice names only agents.
 	if want := "Restart affected agents to load freshness changes: claude-code."; result.Notices[0].Message != want || len(result.Versions) != 0 {
 		t.Fatalf("notice = %q, versions = %v, want %q and no versions", result.Notices[0].Message, result.Versions, want)
+	}
+}
+
+func TestRestartIncludesCursorBorrowingClaudeSkillsAndRootRules(t *testing.T) {
+	t.Setenv("CURSOR_USER_DATA_DIR", t.TempDir())
+	agents := []string{"claude-code", "cursor"}
+	result := realizeapp.Result{Agents: agents, SkillLayout: (adapter.Selection{Agents: agents}).SkillLayout(t.Context())}
+	for _, file := range []string{".claude/skills/demo/run.sh", "AGENTS.md"} {
+		result.Plan = realize.Plan{Operations: []realize.Operation{{Kind: realize.OperationUpdate, Path: file}}}
+		previous := realize.Ledger{Targets: []realize.Target{{Path: file, Entries: []realize.Entry{{Adapter: "claude-code"}}}}}
+		previous.Targets = append(previous.Targets, realize.Target{Path: ".claude/skills/demo/SKILL.md"})
+		if got := strings.Join(affectedAgents(result, previous), ","); got != "claude-code,cursor" {
+			t.Fatalf("agents affected by %s: %s", file, got)
+		}
+	}
+}
+
+func TestRestartUsesWinningSkillAndUnchangedRuleImport(t *testing.T) {
+	adaptertest.DisableCursorImports(t)
+	agents := []string{"claude-code", "codex", "cursor"}
+	result := realizeapp.Result{Agents: agents, SkillLayout: (adapter.Selection{Agents: agents}).SkillLayout(t.Context())}
+	previous := realize.Ledger{Targets: []realize.Target{
+		{Path: ".claude/skills/demo/SKILL.md"}, {Path: ".codex/skills/demo/SKILL.md"}, {Path: ".cursor/skills/demo/SKILL.md"},
+		{Path: "AGENTS.md", Entries: []realize.Entry{{Adapter: "codex"}}},
+		{Path: "CLAUDE.md", Entries: []realize.Entry{{Source: adapter.ProjectBlockSource, Adapter: "claude-code", ArtifactID: "shared-rule-import"}}},
+	}}
+	for path, want := range map[string]string{".claude/skills/demo/run.sh": "claude-code", "AGENTS.md": "claude-code,codex,cursor"} {
+		result.Plan = realize.Plan{NextLedger: previous, Operations: []realize.Operation{{Kind: realize.OperationUpdate, Path: path}}}
+		if got := strings.Join(affectedAgents(result, previous), ","); got != want {
+			t.Fatalf("agents affected by %s: %s, want %s", path, got, want)
+		}
 	}
 }
 
@@ -203,7 +235,7 @@ func TestAutomaticLocalUpdateReportsNewSkippedHookOnce(t *testing.T) {
 		name            string
 		withPinnedSkill bool
 	}{
-		{"ApplyResolved", false},
+		{"RefreshResolved", false},
 		{"ApplyReconciled", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

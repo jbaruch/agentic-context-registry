@@ -27,16 +27,15 @@ test('compare plugin distribution and replay the example', async ({ page }) => {
   const missingScript = demo.getByText('No doctor.py', { exact: true })
   await expect(missingScript.first()).toBeVisible()
   await expect(demo.getByText('Copy SKILL.md', { exact: true })).toBeVisible()
-  await expect(demo.locator('.file')).toHaveCount(4)
+  await expect(demo.locator('.file')).toHaveCount(3)
   await demo.getByRole('radio', { name: 'Without ACR' }).focus()
   await page.keyboard.press('ArrowRight')
   await expect(demo.locator('.file')).toHaveText([
-    'Claude Code.claude/skills/4 skills',
-    'Cursor.cursor/skills/4 skills',
-    'Codex.codex/skills/4 skills',
-    'Grok, GitHub Copilot CLI and Antigravity.agents/skills/4 skills',
+    'Claude Code, Grok and Copilot CLI.claude/skills/4 skills',
+    'Codex and Cursor CLI.codex/skills/4 skills',
+    'Antigravity.agent/skills/4 skills',
   ])
-  await expect(demo.getByText('sharedSkills: true', { exact: true })).toBeVisible()
+  await expect(demo.getByText(/Cursor desktop merges the Claude and Codex copies into one entry per skill/)).toBeVisible()
   await expect(demo.getByText('acr install jbaruch/agentic-unifi', { exact: true })).toBeVisible()
   await demo.getByRole('button', { name: 'Replay' }).click()
   await expect(missingScript.first()).toBeVisible()

@@ -127,7 +127,6 @@ func TestSkillInterruptedWrites(t *testing.T) {
 func interruptSkill(t *testing.T, binary, operation string, terminal *os.File, step int) bool {
 	t.Helper()
 	project := t.TempDir()
-	t.Chdir(project)
 	dir := filepath.Join(project, ".codex/skills/acr")
 	const receipt = ".acr-skill-hashes"
 	const ref = "references/cli.md"
@@ -137,7 +136,7 @@ func interruptSkill(t *testing.T, binary, operation string, terminal *os.File, s
 	keepEdit := operation == "setup" || operation == "reinstall" || operation == "remove"
 	run := func(command string) string {
 		t.Helper()
-		out, stderr, exit := runDocsCLI(nil, "skill", command, "--project", "--agent", "codex")
+		out, stderr, exit := runSkillIn(t, project, "skill", command, "--project", "--agent", "codex")
 		if exit != 0 {
 			t.Fatalf("%s at step %d: %s %s", command, step, out, stderr)
 		}
@@ -173,6 +172,7 @@ func interruptSkill(t *testing.T, binary, operation string, terminal *os.File, s
 		args = []string{"skill", "remove", "--project", "--agent", "codex"}
 	}
 	cmd := exec.CommandContext(t.Context(), binary, args...)
+	cmd.Dir = project
 	cmd.Env = append(os.Environ(), fmt.Sprintf("ACR_TEST_KILL_STEP=%d", step))
 	cmd.Stdin = strings.NewReader("y\n")
 	var out []byte

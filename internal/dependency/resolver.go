@@ -123,7 +123,7 @@ func (resolver *Resolver) candidate(ctx context.Context, declaration Declaration
 		return resolutionCandidate{npm: version}, err
 	}
 	release, err := resolver.Candidate(ctx, declaration)
-	return resolutionCandidate{github: release}, err
+	return resolutionCandidate{github: release}, resolver.missingRepository(ctx, declaration.Source, err)
 }
 
 // Candidate selects only GitHub release metadata, as needed by Tessl
@@ -144,6 +144,40 @@ func (resolver *Resolver) Candidate(ctx context.Context, declaration Declaration
 	default:
 		return resolver.github.ReleaseByTag(ctx, repository, declaration.Requested)
 	}
+}
+
+// RepositoryNotFoundError is a GitHub source whose repository the credentials
+// in use cannot see: it does not exist, or it is private.
+type RepositoryNotFoundError struct {
+	Repository Repository
+	Err        error
+}
+
+func (err *RepositoryNotFoundError) Error() string {
+	return err.Repository.String() + " not found. Check the name, or run 'gh auth login' if it is private."
+}
+
+func (err *RepositoryNotFoundError) Unwrap() error { return err.Err }
+
+// missingRepository tells a missing repository from a missing release, which
+// GitHub both answers with 404. Any other failure, including one of the
+// repository read itself, keeps the release lookup's error. Tessl migration
+// runs its own check, so Candidate does not call this.
+func (resolver *Resolver) missingRepository(ctx context.Context, source string, err error) error {
+	probe, ok := resolver.github.(interface {
+		RepositoryReadable(context.Context, Repository) (bool, error)
+	})
+	if !ok || !IsGitHubStatus(err, http.StatusNotFound) {
+		return err
+	}
+	repository, _, parseErr := parseGitHubSource(source)
+	if parseErr != nil {
+		return err
+	}
+	if readable, probeErr := probe.RepositoryReadable(ctx, repository); probeErr != nil || readable {
+		return err
+	}
+	return &RepositoryNotFoundError{Repository: repository, Err: err}
 }
 
 func (resolver *Resolver) resolveAt(ctx context.Context, declaration Declaration, candidate resolutionCandidate) (LockedDependency, cli.PackageContents, error) {

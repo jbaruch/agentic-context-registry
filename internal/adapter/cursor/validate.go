@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"reflect"
 	"strings"
 
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
@@ -13,9 +12,6 @@ import (
 
 func (candidate Adapter) Validate(_ context.Context, request adapter.ValidateRequest) error {
 	if err := adapter.ValidateFileProjection(request, ".cursor/skills"); err != nil {
-		return err
-	}
-	if err := validateRuleFrontmatter(request); err != nil {
 		return err
 	}
 	hookPlan := request.Plan
@@ -100,74 +96,6 @@ func (candidate Adapter) Validate(_ context.Context, request adapter.ValidateReq
 		}
 	}
 	return nil
-}
-
-func validateRuleFrontmatter(request adapter.ValidateRequest) error {
-	for _, item := range request.Plan.Items {
-		if item.Owner.Kind != adapter.ArtifactRule || item.Kind != adapter.OutputGeneratedFile || !strings.HasPrefix(item.Target, ".cursor/rules/") {
-			continue
-		}
-		candidate, ok := adapter.CandidateByPath(request.Files, item.Target)
-		if !ok {
-			return adapter.NativeError(adapter.CodeMalformedFrontmatter, "Cursor rule %q is missing", item.Target)
-		}
-		metadata, _, err := adapter.ValidateSingleCursorFrontmatter(candidate.Content)
-		if err != nil {
-			return fmt.Errorf("%s: %w", item.Target, err)
-		}
-		activation, ok := plannedRuleActivation(request.Packages, item.Owner)
-		if !ok {
-			return adapter.NativeError(adapter.CodeMalformedFrontmatter, "Cursor rule %q has no source activation", item.Target)
-		}
-		always, ok := metadata["alwaysApply"].(bool)
-		if !ok {
-			return adapter.NativeError(adapter.CodeMalformedFrontmatter, "Cursor rule %q requires boolean alwaysApply", item.Target)
-		}
-		switch activation.Mode {
-		case manifest.ActivationAlways:
-			if len(metadata) != 1 || !always {
-				return adapter.NativeError(adapter.CodeMalformedFrontmatter, "Cursor rule %q must contain only alwaysApply: true", item.Target)
-			}
-		case manifest.ActivationPaths:
-			globs, ok := stringSlice(metadata["globs"])
-			if len(metadata) != 2 || always || !ok || !reflect.DeepEqual(globs, activation.Paths) {
-				return adapter.NativeError(adapter.CodeMalformedFrontmatter, "Cursor rule %q has invalid path activation metadata", item.Target)
-			}
-		default:
-			return adapter.NativeError(adapter.CodeMalformedFrontmatter, "Cursor rule %q has unsupported activation mode %q", item.Target, activation.Mode)
-		}
-	}
-	return nil
-}
-
-func stringSlice(value any) ([]string, bool) {
-	values, ok := value.([]any)
-	if !ok {
-		return nil, false
-	}
-	result := make([]string, len(values))
-	for index, value := range values {
-		item, ok := value.(string)
-		if !ok {
-			return nil, false
-		}
-		result[index] = item
-	}
-	return result, true
-}
-
-func plannedRuleActivation(packages []adapter.Package, owner adapter.OwnerRef) (manifest.RuleActivation, bool) {
-	for _, pkg := range packages {
-		if pkg.Source != owner.Source {
-			continue
-		}
-		for _, rule := range pkg.Manifest.Artifacts.Rules {
-			if rule.ID == owner.ArtifactID && rule.Path == owner.SourcePath {
-				return rule.Activation, true
-			}
-		}
-	}
-	return manifest.RuleActivation{}, false
 }
 
 func hookConfigItems(plan adapter.NativePlan) []adapter.PlanItem {

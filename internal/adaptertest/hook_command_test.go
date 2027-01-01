@@ -51,7 +51,7 @@ func TestCompleteExampleRendersAndRuns(t *testing.T) {
 		{"claude-code", []adapter.Adapter{claudecode.New()}},
 		{"codex", []adapter.Adapter{codex.New()}},
 		{"cursor", []adapter.Adapter{cursor.New()}},
-		{"codex-and-antigravity", []adapter.Adapter{codex.New(), antigravity.Adapter{Rules: true, Skills: true, Scripts: true}}},
+		{"codex-and-antigravity", []adapter.Adapter{codex.New(), antigravity.Adapter{Scripts: true}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
@@ -221,7 +221,7 @@ func TestRealizedFreshnessCommandAndTranslatorLifecycle(t *testing.T) {
 				cmd.Dir = filepath.Join(root, tree)
 			}
 			cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-			cmd.Env = append(os.Environ(), "PWD="+root, "CLAUDE_PROJECT_DIR="+root, "ACR_STATE_HOME="+t.TempDir(), "ACR_BIN="+fakeACR, "CURSOR_VERSION=test")
+			cmd.Env = append(os.Environ(), "PWD="+root, "CLAUDE_PROJECT_DIR="+root, "ACR_STATE_HOME="+t.TempDir(), "GROK_HOOK_EVENT=", "ACR_BIN="+fakeACR, "CURSOR_VERSION=test")
 			cmd.Stdin = strings.NewReader(`{"hook_event_name":"sessionStart","session_id":"s1","workspace_roots":["/p"]}`)
 			var stdout, stderr bytes.Buffer
 			cmd.Stdout, cmd.Stderr = &stdout, &stderr

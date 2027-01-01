@@ -1,5 +1,5 @@
 execute host command
-$ acr init --agent antigravity --agent codex --shared-skills --non-interactive
+$ acr init --agent antigravity --agent codex --non-interactive
 exit 0
 stdout
 Selected agents in agents.yaml with freshness none:
@@ -13,9 +13,9 @@ $ acr install
 exit 0
 stdout
 Dependency state is already current.
-Applied 11 realization change(s) for antigravity, codex.
+Updated 6 files for antigravity, codex.
 Wrote .agents/.gitignore and .agents/.acr-applied.json.
-.agents/ (4 items), .codex/ (4 items), AGENTS.md
+.agents/ (4 items), .codex/ (1 item), AGENTS.md
 stderr
 local_dependency: github:jbaruch/coding-policy is installed from local path "../coding-policy" (authorized on this machine). Local dependency state is user/machine-specific
 do not commit this local row.

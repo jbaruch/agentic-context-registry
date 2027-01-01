@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
@@ -125,9 +126,9 @@ func TestApplicationCheckApplyAndPersistedSelection(t *testing.T) {
 	if exitCode != cli.ExitSuccess || stderr != "" || !strings.Contains(stdout, `"agents":["cursor"]`) {
 		t.Fatalf("realize exit = %d, stdout = %q, stderr = %q", exitCode, stdout, stderr)
 	}
-	target := filepath.Join(projectRoot, ".cursor", "rules", "acr__example__all-agents__guidance.mdc")
+	target := filepath.Join(projectRoot, "AGENTS.md")
 	content, err := os.ReadFile(target)
-	if err != nil || string(content) != "---\nalwaysApply: true\n---\n# Guidance\n" {
+	if err != nil || !strings.Contains(string(content), "# Guidance\n") {
 		t.Fatalf("realized rule = %q, %v", content, err)
 	}
 	loaded, err := dependency.LoadState(projectRoot)
@@ -135,7 +136,7 @@ func TestApplicationCheckApplyAndPersistedSelection(t *testing.T) {
 		t.Fatal(err)
 	}
 	ledger, err := realize.DecodeLedger(loaded.Lock.Realization)
-	if err != nil || !ledgerHasTarget(ledger, ".cursor/rules/acr__example__all-agents__guidance.mdc") ||
+	if err != nil || !ledgerHasTarget(ledger, "AGENTS.md") ||
 		!ledgerHasTarget(ledger, ".cursor/hooks/acr__jbaruch__agentic-context-registry__freshness-session-start/session-start.sh") {
 		t.Fatalf("persisted ledger = %#v, %v", ledger, err)
 	}
@@ -685,11 +686,17 @@ func realizationFixture(t *testing.T) (string, string, dependency.State, manifes
 	return projectRoot, packageRoot, state, value
 }
 
+func isolatedSkillContext(t *testing.T) context.Context {
+	t.Helper()
+	return adapter.WithGrokSystemFiles(t.Context(), t.TempDir())
+}
+
 func runCLI(t *testing.T, application cli.Application, args ...string) (string, string, int) {
 	t.Helper()
 	var stdout bytes.Buffer
 	var stderr bytes.Buffer
-	exitCode := cli.New(&stdout, &stderr, application, cli.Build{Version: "test"}).Run(context.Background(), args)
+	ctx := isolatedSkillContext(t)
+	exitCode := cli.New(&stdout, &stderr, application, cli.Build{Version: "test"}).Run(ctx, args)
 	return stdout.String(), stderr.String(), exitCode
 }
 

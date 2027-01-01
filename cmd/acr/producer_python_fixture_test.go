@@ -9,12 +9,14 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jbaruch/agentic-context-registry/internal/adaptertest"
 	"github.com/jbaruch/agentic-context-registry/internal/producerconvert"
 )
 
 const pythonFixturePath = "skills/alphabet/tests/test_paths.py"
 
 func TestCleanProducerFunctionFixturePaths(t *testing.T) {
+	adaptertest.DisableCursorImports(t)
 	const selected = "packages/orbit"
 	const target = "example/renamed"
 	const beforeLF = "# coding: utf_8\nimport os\n\n" +

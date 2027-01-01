@@ -3,9 +3,9 @@ $ acr install --non-interactive
 exit 4
 stdout
 stderr
-acr install: antigravity cannot load 18 rules from jbaruch/coding-policy.
+acr install: antigravity cannot load 1 script from jbaruch/coding-policy.
 4 skills pending for Antigravity.
-  - Antigravity needs a companion agent that writes rules to root AGENTS.md (Codex or Claude Code).
+  - Antigravity needs a companion agent that delivers standalone scripts (Codex, Claude Code or Cursor).
 Nothing was written.
 
 Enter
@@ -13,9 +13,9 @@ $ acr install
 exit 4
 stdout
 stderr
-acr install: antigravity cannot load 18 rules from jbaruch/coding-policy.
+acr install: antigravity cannot load 1 script from jbaruch/coding-policy.
 4 skills pending for Antigravity.
-  - Antigravity needs a companion agent that writes rules to root AGENTS.md (Codex or Claude Code).
+  - Antigravity needs a companion agent that delivers standalone scripts (Codex, Claude Code or Cursor).
 Nothing was written.
 
 Cancel
@@ -23,13 +23,13 @@ $ acr install
 exit 4
 stdout
 stderr
-acr install: antigravity cannot load 18 rules from jbaruch/coding-policy.
+acr install: antigravity cannot load 1 script from jbaruch/coding-policy.
 4 skills pending for Antigravity.
-  - Antigravity needs a companion agent that writes rules to root AGENTS.md (Codex or Claude Code).
+  - Antigravity needs a companion agent that delivers standalone scripts (Codex, Claude Code or Cursor).
 Nothing was written.
 
 Codex
-$ acr init --agent antigravity --agent codex --shared-skills
+$ acr init --agent antigravity --agent codex
 exit 0
 stdout
 Selected agents in agents.yaml with freshness none:
@@ -52,7 +52,7 @@ realize with host
 $ acr realize
 exit 0
 stdout
-Applied 11 realization change(s) for antigravity, claude-code.
+Updated 10 files for antigravity, claude-code.
 stderr
 local_dependency: github:jbaruch/coding-policy is installed from local path "../coding-policy" (authorized on this machine). Local dependency state is user/machine-specific
 do not commit this local row.

@@ -16,7 +16,7 @@ After 1.0, a breaking change to any of these needs a major release:
 
 Native output is not a major-version commitment, because upstream agents change their formats. Existing projects keep realizing. When an adapter's layout changes, ACR updates the output it owns on the next realize. Current layouts are in [adapters](adapters.md). Within 1.x, ACR commits to two narrow native-output surfaces:
 
-- The generated name `acr__<owner>__<repo>__<id>` for skills, hooks, scripts and Cursor rule files (`.mdc`) from an ordinary GitHub package (`github:owner/repo`, no `#plugin` selector). Selected plugins, npm, skills.sh and Tessl sources use other name forms, and their names can be shortened to a digest form.
+- The generated name `acr__<owner>__<repo>__<id>` for skills, hooks and scripts from an ordinary GitHub package (`github:owner/repo`, no `#plugin` selector). Selected plugins, npm, skills.sh and Tessl sources use other name forms, and their names can be shortened to a digest form.
 - The `### Rule: <id>` heading for each rule in the managed Markdown rule bundle, where `<id>` is the manifest rule ID.
 
 Not covered:

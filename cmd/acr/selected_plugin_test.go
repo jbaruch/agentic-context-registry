@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jbaruch/agentic-context-registry/internal/adaptertest"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
@@ -81,9 +82,9 @@ func TestLongSelectedPluginInstallRealizeRetry(t *testing.T) {
 			t.Fatalf("missing hook registration for %s", hook)
 		}
 		skill := name(source, "advocate") + "/SKILL.md"
-		rule := ".cursor/rules/" + name(source, "boundaries") + ".mdc"
+		// Cursor loads the AGENTS.md rules and the shared skills.
 		for file, reference := range map[string]string{
-			rule:                      ".cursor/skills/" + skill,
+			"AGENTS.md":               ".agents/skills/" + skill,
 			".agents/skills/" + skill: ".agents/skills/" + skill,
 		} {
 			if !strings.Contains(readProjectFile(t, project, file), "`"+reference+"`") {
@@ -354,17 +355,50 @@ func TestSelectedGitHubPluginLifecycle(t *testing.T) {
 		}
 	}
 
-	// Model a dependency edit awaiting cleanup. The Cursor-only run must carry
-	// the omitted Codex and coordinator ownership for the removed plugin.
+	// Model a dependency edit awaiting cleanup. Codex and Cursor read the
+	// shared skills only a full run refreshes, so their subsets are refused.
+	// Claude imports the rule host Codex owns while Cursor reads both files.
 	pruned, _, err := dependency.PruneDependency(tracked, beta)
 	if err != nil {
 		t.Fatal(err)
 	}
-	pruned.Project.Agents = []string{"codex", "cursor"}
+	pruned.Project.Agents = []string{"claude-code", "codex", "cursor"}
 	if err := dependency.WriteState(project.root, pruned); err != nil {
 		t.Fatal(err)
 	}
-	project.run(0, "realize", "--agent", "cursor")
+	before := project.snapshot()
+	for _, agent := range []string{"codex", "cursor"} {
+		if refused := project.run(cli.ExitUsage, "realize", "--agent", agent); !strings.Contains(refused.stderr, "--agent "+agent+" also needs") {
+			t.Fatalf("%s subset refusal = %q", agent, refused.stderr)
+		}
+		project.assertUnchanged(before, "refused "+agent+" subset")
+	}
+	adaptertest.DisableCursorImports(t)
+	if refused := project.run(cli.ExitUsage, "realize", "--agent", "claude-code"); !strings.Contains(refused.stderr, "--agent codex") {
+		t.Fatalf("missing owner of imported rules: %s", refused.stderr)
+	}
+	project.assertUnchanged(before, "refused Claude subset")
+
+	// With independent Claude and Codex hosts the subset can run. Start with
+	// only Codex owning beta to prove that ownership survives the Claude run.
+	tracked.Project.Agents = []string{"codex"}
+	if err := dependency.WriteState(project.root, tracked); err != nil {
+		t.Fatal(err)
+	}
+	project.run(0, "realize")
+	remaining = owners()
+	if len(remaining[beta]) == 0 {
+		t.Fatal("expected retained plugin ownership before the subset")
+	}
+	pruned, _, err = dependency.PruneDependency(loadJourneyState(t, project), beta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pruned.Project.Agents = []string{"claude-code", "codex"}
+	if err := dependency.WriteState(project.root, pruned); err != nil {
+		t.Fatal(err)
+	}
+	project.run(0, "realize", "--agent", "claude-code")
 	carried := loadJourneyState(t, project)
 	if carried.Project.SchemaVersion != 8 || carried.Lock.SchemaVersion != 7 || carried.Lock.Realization["schemaVersion"] != 3 ||
 		!reflect.DeepEqual(owners()[beta], remaining[beta]) {
@@ -534,7 +568,7 @@ func TestSelectedGitHubPluginFirstInstall(t *testing.T) {
 	}
 	checkDisjointRefusal := func(t *testing.T, project *journeyProject, message string) {
 		t.Helper()
-		for _, part := range []string{transactionDir + "/native-pending", project.root, "wrote no project state", "'acr realize' without --track", "retry the same install"} {
+		for _, part := range []string{transactionDir + "/native-pending", project.root, "wrote no project state", "'acr realize --project '" + project.root + "'' without --track", "retry the same install"} {
 			if !strings.Contains(message, part) {
 				t.Fatalf("disjoint refusal missing %q: %s", part, message)
 			}

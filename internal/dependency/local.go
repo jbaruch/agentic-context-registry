@@ -96,10 +96,10 @@ func localRoot(project, value string) (string, error) {
 // Implicit root notices are excluded regardless of type. Adapters never see the
 // live source tree, and executable bits have the same normalization as an archive.
 func snapshotLocal(root string) (MaterializedPackage, LockedDependency, func() error, error) {
-	return snapshotLocalBounded(root, maxArchiveEntries, maxExtractedBytes)
+	return snapshotLocalBounded(root, "", maxArchiveEntries, maxExtractedBytes)
 }
 
-func snapshotLocalBounded(root string, entries int, byteLimit int64) (pkg MaterializedPackage, locked LockedDependency, cleanup func() error, err error) {
+func snapshotLocalBounded(root, tempDir string, entries int, byteLimit int64) (pkg MaterializedPackage, locked LockedDependency, cleanup func() error, err error) {
 	source, err := os.OpenRoot(root)
 	if err != nil {
 		return pkg, locked, nil, err
@@ -115,7 +115,7 @@ func snapshotLocalBounded(root string, entries int, byteLimit int64) (pkg Materi
 	if err != nil {
 		return pkg, locked, nil, manifest.ConsumerError(err)
 	}
-	temporary, err := os.MkdirTemp("", "acr-package-*")
+	temporary, err := os.MkdirTemp(tempDir, "acr-package-*")
 	if err != nil {
 		return pkg, locked, nil, err
 	}
@@ -325,7 +325,7 @@ func (service *Service) installLocal(ctx context.Context, project, localPath str
 	locked.Path = localPath
 	if snapshot, ok := ctx.Value(localInstallSnapshotKey{}).(*localInstallSnapshot); ok {
 		*snapshot = localInstallSnapshot{root: root, locked: locked, pkg: pkg, cleanup: cleanup}
-		cleanup = func() error { return nil } // The outer command owns the snapshot.
+		cleanup = func() error { return nil } // The command owns this snapshot.
 	}
 	if err := releaseVerified(ctx, locked.Source, locked.ContentHash, pkg, cleanup); err != nil {
 		return result, err

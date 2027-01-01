@@ -1561,7 +1561,7 @@ func TestVendorErrorClassificationUsesTypedCauses(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			got := classifyVendorError(test.err)
+			got := classifyVendorError(".", test.err)
 			var migrationErr *Error
 			if test.code == "" {
 				if errors.As(got, &migrationErr) || !errors.Is(got, test.err) {
@@ -1595,7 +1595,7 @@ func TestVendorErrorClassificationUsesTypedCauses(t *testing.T) {
 	for _, code := range validationCodes {
 		t.Run(string(code), func(t *testing.T) {
 			cause := &manifest.ValidationErrors{Issues: []manifest.ValidationError{{Code: code, Field: "artifacts", Message: "fixture failure"}}}
-			got := classifyVendorError(cause)
+			got := classifyVendorError(".", cause)
 			var migrationErr *Error
 			if !errors.As(got, &migrationErr) || migrationErr.Code != string(code) || migrationErr.Remedy == "" || !errors.Is(got, cause) {
 				t.Fatalf("classification = %#v, want typed %s with remedy", got, code)

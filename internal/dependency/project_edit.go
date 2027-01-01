@@ -56,6 +56,13 @@ func PreserveSelectionEdit(before, encoded []byte) ([]byte, error) {
 	if doc.Content[0].Kind != yaml.MappingNode {
 		return nil, fmt.Errorf("expected a mapping in agents.yaml")
 	}
+	// False is normally omitted during encoding. Keep the authored field
+	// and its comments when turning sharing off.
+	if old.SharedSkills && !next.SharedSkills {
+		wanted.Content[0].Content = append(wanted.Content[0].Content,
+			&yaml.Node{Kind: yaml.ScalarNode, Value: "sharedSkills"},
+			&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!bool", Value: "false"})
+	}
 	// Only remove fields that were present in the old model's encoding.
 	// Authored zero values such as sharedSkills: false survive omitempty.
 	var previous yaml.Node

@@ -117,7 +117,7 @@ func TestRealizedRuleHelperExecutes(t *testing.T) {
 	}{
 		{name: "claude only", natives: []adapter.Adapter{claudecode.New()}, hosts: []string{"CLAUDE.md"}},
 		{name: "codex only", natives: []adapter.Adapter{codex.New()}, hosts: []string{"AGENTS.md"}},
-		{name: "cursor only", natives: []adapter.Adapter{cursor.New()}, hosts: []string{".cursor/rules/acr__example__coexist__measurement.mdc"}},
+		{name: "cursor only", natives: []adapter.Adapter{cursor.New()}, hosts: []string{cursorRuleHost}},
 		{
 			name:     "separate hosts",
 			natives:  []adapter.Adapter{claudecode.New(), codex.New()},
@@ -626,11 +626,13 @@ var selectionCycle = []struct {
 	natives []adapter.Adapter
 	hosts   []string
 }{
-	{name: "all three", natives: []adapter.Adapter{claudecode.New(), codex.New(), cursor.New()}, hosts: []string{"AGENTS.md", cursorRuleHost}},
+	// Beside a root AGENTS.md host, Cursor loads it and writes no .mdc.
+	{name: "all three", natives: []adapter.Adapter{claudecode.New(), codex.New(), cursor.New()}, hosts: []string{"AGENTS.md"}},
 	{name: "claude only", natives: []adapter.Adapter{claudecode.New()}, hosts: []string{"AGENTS.md"}},
 	{name: "codex only", natives: []adapter.Adapter{codex.New()}, hosts: []string{"AGENTS.md"}},
+	// Alone, Cursor keeps the v0.26.0 native rule file.
 	{name: "cursor only", natives: []adapter.Adapter{cursor.New()}, hosts: []string{cursorRuleHost}},
-	{name: "all three again", natives: []adapter.Adapter{claudecode.New(), codex.New(), cursor.New()}, hosts: []string{"AGENTS.md", cursorRuleHost}},
+	{name: "all three again", natives: []adapter.Adapter{claudecode.New(), codex.New(), cursor.New()}, hosts: []string{"AGENTS.md"}},
 }
 
 const cursorRuleHost = ".cursor/rules/acr__example__coexist__measurement.mdc"

@@ -20,6 +20,19 @@ import (
 const exclusionJourneyBefore = "keep-*.local\n"
 const exclusionJourneyFence = ".git/info/acr-exclusion-journal"
 
+// Run the recovery command as pasted, with the shipped fixture binary on the child's PATH.
+func runExclusionAdvice(t *testing.T, binary, dir, command string) string {
+	t.Helper()
+	cmd := exec.CommandContext(t.Context(), "/bin/sh", "-c", command)
+	cmd.Dir = dir
+	cmd.Env = environmentWith("PATH", filepath.Dir(binary)+string(os.PathListSeparator)+os.Getenv("PATH"))
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("run %q in %s: %v\n%s", command, dir, err, out)
+	}
+	return string(out)
+}
+
 func journeyCrashedExclusion(t *testing.T) (*journeyProject, string) {
 	t.Helper()
 	binary := journeyBuiltBinary(t)
@@ -225,6 +238,7 @@ func TestBuiltPrepareExclusionRejectsMovedLocalOwner(t *testing.T) {
 	if out, err := crash.CombinedOutput(); !errors.As(err, &exited) || exited.ExitCode() != 85 {
 		t.Fatalf("failed to interrupt the authorized owner after state replacement: %v\n%s", err, out)
 	}
+	original := owner.root
 	moved := filepath.Join(worktrees, "moved")
 	runDocsGit(t, project.root, "worktree", "move", owner.root, moved)
 	owner.root = moved
@@ -238,6 +252,7 @@ func TestBuiltPrepareExclusionRejectsMovedLocalOwner(t *testing.T) {
 	beforeRepo := project.snapshot()
 	gitInfo := project.path(".git/info")
 	beforeShared := snapshotProjectTree(t, gitInfo)
+	var retry string
 	for _, format := range [][]string{nil, {"--json"}} {
 		refusal := owner.runBinary(binary, cli.ExitOperational, append([]string{"prepare-exclusion"}, format...)...)
 		if len(format) != 0 && (journeyError(t, refusal.stderr)["code"] != cli.CodeLocalSourceUnauthorized || journeyEnvelope(t, refusal.stderr)["result"] != nil) {
@@ -253,9 +268,15 @@ func TestBuiltPrepareExclusionRejectsMovedLocalOwner(t *testing.T) {
 			strings.Contains(refusal.stderr, "git worktree remove") {
 			t.Fatalf("preparation gave the wrong refusal or removal guidance: %s", refusal.output())
 		}
+		_, advice, _ := strings.Cut(refusal.stderr, "retry with `")
+		retry, _, _ = strings.Cut(advice, "`")
 		owner.assertUnchanged(beforeOwner, "moved owner refused before rollback")
 		project.assertUnchanged(beforeRepo, "shared files and index after moved owner refusal")
 		assertTreeUnchanged(t, beforeShared, gitInfo, "fence and shared images after moved owner refusal")
+	}
+	runDocsGit(t, project.root, "worktree", "move", moved, original)
+	if out := runExclusionAdvice(t, binary, original, retry); !strings.Contains(out, "git worktree remove") {
+		t.Fatalf("restored owner was not prepared: %s", out)
 	}
 }
 
@@ -273,7 +294,7 @@ func TestBuiltRealizeUsesEnclosingGitWorktree(t *testing.T) {
 	writeProjectText(t, worktree, gitExcludePath, "*.local\n")
 	const nested = "consumer [dev]"
 	const child = nested + "/child"
-	const generated = ".cursor/rules/acr__local__example__boundaries.mdc"
+	const generated = ".cursor/skills/acr__local__example__advocate/SKILL.md"
 	const tracked = nested + "/" + generated
 	const ignored = child + "/" + generated
 	pkg := newJourneyPackage(t, "local/example", "1.0.0")
@@ -341,7 +362,7 @@ func TestBuiltRealizeRetiresLegacyGitExclusions(t *testing.T) {
 	if err := dependency.ExtractPackageArchive(pkg.archive, source); err != nil {
 		t.Fatal(err)
 	}
-	const generated = ".cursor/rules/acr__local__example__boundaries.mdc"
+	const generated = ".cursor/skills/acr__local__example__advocate/SKILL.md"
 	const prefix = "# user comment\r\n*.local\n"
 	const suffix = "# keep this unterminated comment"
 	legacy := "# BEGIN ACR GENERATED OUTPUTS\r\n/" + generated + "\r\n# END ACR GENERATED OUTPUTS\r\n"
@@ -456,7 +477,7 @@ func TestBuiltLinkedUninstallPreservesInterBlockUserBytes(t *testing.T) {
 	// Verbatim separator emitted by 78f64a0 for original.
 	const genuine = "# ACR WORKTREE OUTPUTS v1 ADDED SEPARATOR sha256:3de0a1f5bd5a937d72f150ca932426c5baa7810b15aca0f7b8ee65539a336b44\n"
 	for _, scope := range []string{"", "consumer"} {
-		const generatedAlpha = ".cursor/rules/acr__local__alpha__boundaries.mdc"
+		const generatedAlpha = ".cursor/skills/acr__local__alpha__advocate/SKILL.md"
 		for _, test := range []struct {
 			name, original, edit, old, later string
 		}{
@@ -542,7 +563,7 @@ func TestBuiltLinkedUninstallPreservesInterBlockUserBytes(t *testing.T) {
 							t.Fatal(err)
 						}
 						indexes[index] = string(indexBytes)
-						generated[index] = filepath.ToSlash(filepath.Join(scope, ".cursor/rules/acr__local__"+name+"__boundaries.mdc"))
+						generated[index] = filepath.ToSlash(filepath.Join(scope, ".cursor/skills/acr__local__"+name+"__advocate/SKILL.md"))
 						project := newJourneyProject(t, nil)
 						projects[index] = project
 						project.root = filepath.Join(linked, scope)
@@ -636,7 +657,7 @@ func TestBuiltLinkedUninstallPreservesInterBlockUserBytes(t *testing.T) {
 				writeProjectText(t, project.root, gitExcludePath, test.content)
 				project.runBinary(binary, 0, "install", "file:"+sources[0], "--agent", "cursor", "--freshness", "none", "--non-interactive")
 				project.runBinary(binary, 0, "realize")
-				const generated = ".cursor/rules/acr__local__alpha__boundaries.mdc"
+				const generated = ".cursor/skills/acr__local__alpha__advocate/SKILL.md"
 				if got := readProjectText(t, project.root, gitExcludePath); !strings.HasPrefix(got, test.content) {
 					t.Fatalf("realize changed existing user bytes: %q", got)
 				}
@@ -698,7 +719,7 @@ func TestBuiltSiblingRealizationsShareGitExclusions(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	const generated = ".cursor/rules/acr__local__example__boundaries.mdc"
+	const generated = ".cursor/skills/acr__local__example__advocate/SKILL.md"
 	var retry []*journeyProject
 	for _, attempt := range attempts {
 		err := attempt.command.Wait()

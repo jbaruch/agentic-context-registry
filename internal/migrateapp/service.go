@@ -334,11 +334,11 @@ func (service *Service) Migrate(ctx context.Context, projectDirectory string, op
 	}
 	vendorPlans, err := service.planVendors(projectDirectory, mappings)
 	if err != nil {
-		return migrate.MigrationReport{}, classifyVendorError(err)
+		return migrate.MigrationReport{}, classifyVendorError(projectDirectory, err)
 	}
 	for _, plan := range vendorPlans {
 		if err := service.resolver.RegisterVendorPreview(plan.Source, filepath.Join(projectDirectory, ".tessl", "plugins", filepath.FromSlash(plan.Identity)), plan.Manifest); err != nil {
-			return migrate.MigrationReport{}, classifyVendorError(err)
+			return migrate.MigrationReport{}, classifyVendorError(projectDirectory, err)
 		}
 	}
 	defer service.resolver.ClearVendorPreviews()
@@ -585,7 +585,7 @@ func (service *Service) Migrate(ctx context.Context, projectDirectory string, op
 			// vendor-only work goes through a transaction.
 			var err error
 			if vendors.Installs, err = planVendorInstalls(projectDirectory, vendorPlans); err != nil {
-				return realize.VendorTreeChanges{}, classifyVendorError(err)
+				return realize.VendorTreeChanges{}, classifyVendorError(projectDirectory, err)
 			}
 			if vendors.Retirements, legacyNotes, err = planLegacyVendorStaging(projectDirectory, copies); err != nil {
 				return realize.VendorTreeChanges{}, err
@@ -799,7 +799,7 @@ func (service *Service) planVendors(projectDirectory string, mappings []migrate.
 func planLegacyVendorStaging(projectDirectory string, copies []realize.VendorTreeInstall) ([]realize.VendorTreeRetirement, []migrate.CoexistenceNote, error) {
 	retirements, ambiguous, err := realize.PlanLegacyVendorRetirements(projectDirectory, copies)
 	if err != nil {
-		return nil, nil, classifyVendorError(err)
+		return nil, nil, classifyVendorError(projectDirectory, err)
 	}
 	var notes []migrate.CoexistenceNote
 	for _, retirement := range retirements {
@@ -813,7 +813,7 @@ func planLegacyVendorStaging(projectDirectory string, copies []realize.VendorTre
 	return retirements, notes, nil
 }
 
-func classifyVendorError(err error) error {
+func classifyVendorError(projectDirectory string, err error) error {
 	if err == nil {
 		return nil
 	}

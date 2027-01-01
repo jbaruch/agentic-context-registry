@@ -596,6 +596,23 @@ func realizeFreshnessSubset(t *testing.T, root string, agents, subset []string, 
 
 func checkFreshnessDispatch(t *testing.T, root, probe string, agents []string, policies map[string]string) {
 	t.Helper()
+	// The dispatch count includes every worker, even when Grok returns early.
+	// Keep stdout open in the fixture worker so CombinedOutput waits for its exit.
+	hooks, err := filepath.Glob(filepath.Join(root, ".*", "hooks", "*__freshness-session-start", "session-start.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, hook := range hooks {
+		body, err := os.ReadFile(hook)
+		if err != nil {
+			t.Fatal(err)
+		}
+		const redirect = "for fd in range(3):"
+		if !bytes.Contains(body, []byte(redirect)) {
+			t.Fatalf("missing worker redirection in %s", hook)
+		}
+		writeFixture(t, hook, bytes.Replace(body, []byte(redirect), []byte("for fd in (0, 2):"), 1), 0755)
+	}
 	configs := map[string]string{
 		"claude-code": ".claude/settings.json", "cursor": ".cursor/hooks.json",
 		"grok": grok.HooksConfig, "codex": ".codex/config.toml",
@@ -632,22 +649,22 @@ func checkFreshnessDispatch(t *testing.T, root, probe string, agents []string, p
 			for _, command := range freshnessCommands(t, path, data) {
 				cmd := exec.Command("sh", "-c", command)
 				cmd.Dir = root
-				cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "ACR_BIN=" + probe, "dispatch_log=" + log}
+				cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "ACR_BIN=" + probe, "dispatch_log=" + log, "ACR_STATE_HOME=" + filepath.Join(root, "state")}
 				if host.env != "" {
 					cmd.Env = append(cmd.Env, host.env)
 				}
-				cmd.Stdin = strings.NewReader(`{"session_id":"fixture","source":"startup"}`)
+				input := `{"session_id":"fixture","source":"startup"}`
+				if host.id == "grok" {
+					cmd.Env = append(cmd.Env, "GROK_SESSION_ID=fixture")
+					input = `{"session_id":"fixture","sessionId":"fixture","source":"startup"}`
+				}
+				cmd.Stdin = strings.NewReader(input)
 				if output, err := cmd.CombinedOutput(); err != nil {
 					t.Fatalf("%s running %s: %v: %s", host.id, path, err, output)
 				}
 			}
 		}
 		got := string(readProjectFile(t, root, host.id+".log"))
-		// In Grok the hook exits while its check is still running.
-		for deadline := time.Now().Add(10 * time.Second); got != want && time.Now().Before(deadline); {
-			time.Sleep(10 * time.Millisecond)
-			got = string(readProjectFile(t, root, host.id+".log"))
-		}
 		if got != want {
 			t.Errorf("%s loading %v: freshness calls = %q, want %q", host.id, host.loads, got, want)
 		}

@@ -27,16 +27,16 @@ func TestCoverageRecoveryPreservesTheInstallation(t *testing.T) {
 		code, remedy string
 	}{
 		{name: "uncovered agent", inventory: migrate.Report{Agents: []migrate.AgentCoverage{{ID: "gemini"}}}, code: "uncovered-agent",
-			remedy: "if you no longer use this package, remove its Tessl-generated native output outside the Tessl installation, then rerun acr migrate tessl --finalize; otherwise keep Tessl installed and do not finalize"},
+			remedy: "if you no longer use this package, remove its Tessl-generated native output outside the Tessl installation, then rerun acr migrate tessl --finalize --project '.'; otherwise keep Tessl installed and do not finalize"},
 		{name: "unsupported artifact", inventory: migrate.Report{Packages: []migrate.PackageReport{{Artifacts: []migrate.ArtifactReport{{ID: "check", Kind: "hook", Classification: "unsupported"}}}}}, code: "unsupported-artifact",
-			remedy: "keep Tessl installed and do not finalize; to finalize, remove this unsupported artifact in the source package, reinstall or update through Tessl, then rerun acr migrate tessl --finalize"},
+			remedy: "keep Tessl installed and do not finalize; to finalize, remove this unsupported artifact in the source package, reinstall or update through Tessl, then rerun acr migrate tessl --finalize --project '.'"},
 		{name: "lossy artifact", inventory: migrate.Report{Packages: []migrate.PackageReport{{Artifacts: []migrate.ArtifactReport{{ID: "check", Kind: "rule", Lossy: []string{"description"}}}}}}, code: "lossy-artifact",
-			remedy: "keep Tessl installed and do not finalize; to finalize, remove this lossy artifact in the source package, reinstall or update through Tessl, then rerun acr migrate tessl --finalize"},
+			remedy: "keep Tessl installed and do not finalize; to finalize, remove this lossy artifact in the source package, reinstall or update through Tessl, then rerun acr migrate tessl --finalize --project '.'"},
 		{name: "ambiguous artifact", inventory: migrate.Report{Packages: []migrate.PackageReport{{Artifacts: []migrate.ArtifactReport{{ID: "check", Kind: "rule", Classification: "ambiguous"}}}}}, code: "ambiguous-artifact",
-			remedy: "resolve the reported ambiguity in the source package or its native output, reinstall or regenerate through Tessl as needed, then rerun acr migrate tessl --finalize"},
+			remedy: "resolve the reported ambiguity in the source package or its native output, reinstall or regenerate through Tessl as needed, then rerun acr migrate tessl --finalize --project '.'"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			blockers := coverageBlockers("", test.inventory, nil, migrate.AcceptedSet{}, migrate.AcceptedSet{})
+			blockers := coverageBlockers(".", test.inventory, nil, migrate.AcceptedSet{}, migrate.AcceptedSet{})
 			if len(blockers) != 1 || blockers[0].Code != test.code || blockers[0].Remedy != test.remedy {
 				t.Fatalf("blockers=%+v want %s remedy=%q", blockers, test.code, test.remedy)
 			}
@@ -108,7 +108,7 @@ func TestRecoveryDiagnosticTokens(t *testing.T) {
 				&tesslplugin.DeclaredPathError{Kind: "skill", Path: input.value},
 				validation,
 			} {
-				err := classifyVendorError(cause)
+				err := classifyVendorError(".", cause)
 				var diagnostic *Error
 				if !errors.As(err, &diagnostic) || !errors.Is(err, cause) || len(diagnostic.Message) > 1024 || strings.ContainsAny(diagnostic.Message, "\n\x1b\u202e") {
 					t.Fatal("vendor diagnostic was not bounded/escaped or lost its cause")

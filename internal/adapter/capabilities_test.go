@@ -54,8 +54,8 @@ func TestCapabilitySummary(t *testing.T) {
 		want         string
 	}{
 		{"owner report", many, `antigravity cannot load 35 rules, 7 skills from jbaruch/coding-policy, jbaruch/software-factory.
-  - Antigravity needs a companion agent that writes rules to root AGENTS.md (Codex or Claude Code).
-  - Run acr realize without --agent to configure shared skills.`},
+  - Select a compatible companion agent for Antigravity.
+  - Include the skill in a directory Antigravity loads.`},
 		{"hook event", []UnsupportedCombination{hook}, `cursor cannot load 1 hook (stop) from owner/plugin.
   - Remove the unsupported selection or artifact.`},
 		{"two adapters", []UnsupportedCombination{hook, {AdapterID: "codex", Kind: ArtifactRule, Source: "github:owner/other"}}, `codex cannot load 1 rule from owner/other.

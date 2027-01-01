@@ -19,6 +19,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"go.yaml.in/yaml/v4"
 )
@@ -79,6 +80,7 @@ type PendingTransactionError struct {
 	SchemaVersion     int
 	Phase             PendingTransactionPhase
 	detail            string
+	project           string
 	committedLockHash string
 }
 
@@ -91,7 +93,7 @@ func (err *PendingTransactionError) Error() string {
 	if err.detail != "" {
 		return err.detail
 	}
-	return fmt.Sprintf("pending_transaction: transaction %s (schemaVersion %d) requires a mutating command to recover. Recover with the appropriate mutating ACR command in the verified owning project. For interrupted setup, run plain 'acr realize' there before retrying setup.", err.ID, err.SchemaVersion)
+	return fmt.Sprintf("pending_transaction: transaction %s (schemaVersion %d) requires a mutating command to recover. Recover with the appropriate mutating ACR command in the verified owning project. For interrupted setup, run plain '%s' there before retrying setup.", err.ID, err.SchemaVersion, cli.ProjectCommand(err.project, "acr", "realize"))
 }
 
 // RecoveryConflictError means recovery could not verify the state it needs.
@@ -102,6 +104,7 @@ type RecoveryConflictError struct {
 	Detail           string
 	cause            error
 	committedCleanup bool
+	project          string
 }
 
 func (err RecoveryConflictError) withDetail(format string, args ...any) *RecoveryConflictError {
@@ -126,7 +129,7 @@ func (err *RecoveryConflictError) message(human bool) string {
 		}
 	}
 	if err.committedCleanup {
-		return diagnostic.Messagef(human, "recovery_conflict: post-commit vendor cleanup at %q: ", journal) + detail + diagnostic.Messagef(human, "\npreserve the current files, journal and any matching recovery record. If you can verify and restore the exact committed evidence, run 'acr realize' in the owning project with a compatible CLI. Otherwise leave the state intact and escalate")
+		return diagnostic.Messagef(human, "recovery_conflict: post-commit vendor cleanup at %q: ", journal) + detail + diagnostic.Messagef(human, "\npreserve the current files, journal and any matching recovery record. If you can verify and restore the exact committed evidence, run '%s' with a compatible CLI. Otherwise leave the state intact and escalate", cli.ProjectCommand(filepath.Clean(err.project), "acr", "realize"))
 	}
 	return "recovery_conflict: " + detail + diagnostic.Messagef(human, "\nuse %s as a reference and reconcile the affected targets to the journal before-state or a verifiable journal after-state, then retry", journal)
 }
@@ -347,7 +350,7 @@ func (project *ProjectClaim) FinishCommittedVendorCleanup(ctx context.Context, e
 		return err
 	}
 	defer func() { err = errors.Join(err, claim.Close()) }()
-	_, err = inspectTransactionDirectory(claim.directory)
+	_, err = inspectTransactionDirectory(claim.project.Name(), claim.directory)
 	var pending *PendingTransactionError
 	if !errors.As(err, &pending) || pending.Phase != PendingCommittedCleanup || pending.ID != expectedID {
 		return err
@@ -375,7 +378,7 @@ func (project *ProjectClaim) CleanTransactionStaging(ctx context.Context) (err e
 		return err
 	}
 	defer func() { err = errors.Join(err, claim.Close()) }()
-	if _, err := inspectTransactionDirectory(claim.directory); err != nil {
+	if _, err := inspectTransactionDirectory(claim.project.Name(), claim.directory); err != nil {
 		return err
 	}
 	return cleanStagingTransactions(claim)
@@ -609,7 +612,7 @@ func setupMutationPending(project *os.Root, requestsTracking, writesIgnore bool)
 	if err != nil {
 		return nil, fmt.Errorf("locate the owning project before writing setup state: %w", err)
 	}
-	return nil, (RecoveryConflictError{ID: pending.ID}).withDetail("a pending transaction may restore %s and blocks this setup write\nrun 'acr realize' without --track in the owning project %q%s before retrying setup", target, owner, policy)
+	return nil, (RecoveryConflictError{ID: pending.ID}).withDetail("a pending transaction may restore %s and blocks this setup write\nrun '%s' without --track in the owning project %q%s before retrying setup", target, cli.ProjectCommand(owner, "acr", "realize"), owner, policy)
 }
 
 const transactionClaimAttempts = 8
@@ -930,10 +933,10 @@ func InspectRootTransactions(root *os.Root) ([]TransactionNote, error) {
 		return nil, WrapProjectAccessError("open "+transactionDirectory, err)
 	}
 	defer directory.Close()
-	return inspectTransactionDirectory(directory)
+	return inspectTransactionDirectory(root.Name(), directory)
 }
 
-func inspectTransactionDirectory(directory *os.Root) ([]TransactionNote, error) {
+func inspectTransactionDirectory(project string, directory *os.Root) ([]TransactionNote, error) {
 	entries, err := fs.ReadDir(directory.FS(), ".")
 	if err != nil {
 		return nil, WrapProjectAccessError("read "+transactionDirectory, err)
@@ -962,7 +965,7 @@ func inspectTransactionDirectory(directory *os.Root) ([]TransactionNote, error) 
 		conflict := &RecoveryConflictError{Detail: "multiple pending journals exist: " + strings.Join(pending, ", ")}
 		for _, name := range pending {
 			if strings.HasPrefix(name, committedVendorPrefix) {
-				return nil, committedCleanupConflict(name, conflict)
+				return nil, committedCleanupConflict(project, name, conflict)
 			}
 		}
 		return nil, conflict
@@ -971,17 +974,17 @@ func inspectTransactionDirectory(directory *os.Root) ([]TransactionNote, error) 
 		id, committed := strings.CutPrefix(pending[0], committedVendorPrefix)
 		journal, err := openTransactionJournal(directory, pending[0])
 		if err != nil {
-			return nil, guideJournalConflict(pending[0], err)
+			return nil, guideJournalConflict(project, pending[0], err)
 		}
 		defer journal.Close()
 		manifest, err := loadRootJournal(journal, id, pending[0])
 		if err != nil {
-			return nil, guideJournalConflict(pending[0], err)
+			return nil, guideJournalConflict(project, pending[0], err)
 		}
-		result := &PendingTransactionError{ID: pending[0], SchemaVersion: manifest.SchemaVersion, Phase: PendingRollback}
+		result := &PendingTransactionError{ID: pending[0], SchemaVersion: manifest.SchemaVersion, Phase: PendingRollback, project: filepath.Clean(project)}
 		if committed {
 			if !manifest.supportsVendorCleanup() {
-				return nil, committedCleanupConflict(pending[0], errors.New("committed vendor cleanup requires schemaVersion 4, 5, 7, or 8"))
+				return nil, committedCleanupConflict(project, pending[0], errors.New("committed vendor cleanup requires schemaVersion 4, 5, 7, or 8"))
 			}
 			result.Phase = PendingCommittedCleanup
 			if fenceBasename(id) && !strings.HasPrefix(id, ".") {
@@ -1000,7 +1003,7 @@ func inspectTransactionDirectory(directory *os.Root) ([]TransactionNote, error) 
 					}
 				}
 			}
-			result.detail = "pending_transaction: preserve the owning worktree, journal and any matching recovery record, then run 'acr realize' in the owning project with a CLI that supports the recorded journal and recovery record to finish vendor cleanup"
+			result.detail = "pending_transaction: preserve the owning worktree, journal and any matching recovery record, then run '" + cli.ProjectCommand(filepath.Clean(project), "acr", "realize") + "' with a CLI that supports the recorded journal and recovery record to finish vendor cleanup"
 		}
 		return nil, result
 	}
@@ -1038,7 +1041,7 @@ func recoverPendingTransaction(ctx context.Context, claim *transactionClaim) (bo
 	if err := claim.verifyProject(); err != nil {
 		return false, err
 	}
-	_, err := inspectTransactionDirectory(claim.directory)
+	_, err := inspectTransactionDirectory(claim.project.Name(), claim.directory)
 	var pending *PendingTransactionError
 	if err == nil {
 		return false, nil

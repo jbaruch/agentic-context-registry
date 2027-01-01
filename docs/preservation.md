@@ -71,9 +71,9 @@ The TOML dependency is pinned to v2.4.3. Weekly Go module Renovate updates are t
 
 Promotion during an ensure operation returns shared ownership, a nonempty proof, and `shared_file_requires_commit`. The realization transaction removes the target's local Git exclusion while applying the promoted file and ledger. ACR does not stage the file. Other checkouts of the commit adopt its managed blocks and config entries without a ledger, as described in [Markdown blocks](#markdown-blocks) and [JSON and TOML](#json-and-toml).
 
-A partial uninstall removes the departing package's entries and retains the other entries and shared ownership. Removing the final package releases ownership and preserves unmanaged content, including empty TOML arrays and table headers. JSON keeps its object structure. When a verified managed-only file would be empty apart from whitespace, ACR deletes it if untracked. Tracked paths remain in place. ACR leaves a line ending in an otherwise empty tracked TOML or Markdown file so reinstall can preserve it.
+A partial uninstall removes the departing package's entries and retains the other entries and shared ownership. Removing the final package releases ownership and preserves unmanaged content, including empty TOML arrays and table headers. JSON keeps its object structure. When a verified managed-only file would be empty apart from whitespace, ACR deletes it if untracked. A tracked one stays, unless it is a `CLAUDE.md` or `AGENTS.md` that ACR wrote whole and nobody edited. ACR leaves a line ending in an otherwise empty tracked TOML or Markdown file so reinstall can preserve it.
 
-A changed generated-only target can also retain newly added unmanaged content on removal when the compiler proves the exact observed hash, intact managed regions and nonempty preserved content. Neither removal emits `shared_file_requires_commit`. An unchanged untracked generated-only target can still be deleted as wholly owned.
+A changed generated-only target can also retain newly added unmanaged content on removal when the compiler proves the exact observed hash, intact managed regions and nonempty preserved content. Neither removal emits `shared_file_requires_commit`. An unchanged generated-only target can still be deleted as wholly owned if it is untracked or is such a `CLAUDE.md` or `AGENTS.md`.
 
 Dry-run reports `promote`, `merge`, `remove`, and Git-exclusion changes without writing. Apply performs the file, ledger, and exclusion changes in one rollback-capable transaction.
 
@@ -109,9 +109,9 @@ Unit tests cover graph diagnostics, marker conflicts, byte-preserving Markdown u
 2. Untrack the hosts, including a tracked Claude forwarding wrapper. For a
    project using both hosts, run `git rm --cached -- AGENTS.md CLAUDE.md`.
    Include only tracked hosts.
-3. Delete the reviewed working copies. If Codex is selected and the root
-   `AGENTS.override.md` is nonempty, move its project instructions into
-   `AGENTS.source.md`, review the merged source, and remove the override.
+3. Delete the reviewed working copies. If Codex is selected, preserve any instructions
+   from `AGENTS.override.md` in `AGENTS.source.md` and remove the override,
+   including an empty one.
    Run `acr install` to lock dependencies and rebuild the hosts.
 4. Inspect the generated hosts. If the root ignore file excludes the whole
    `.agents/` directory, replace that rule with `/.agents/*`. After any rule

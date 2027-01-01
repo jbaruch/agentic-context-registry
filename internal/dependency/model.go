@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"io"
 	"os"
 	"path"
@@ -17,6 +16,7 @@ import (
 	"strings"
 
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
+	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
 	"github.com/jbaruch/agentic-context-registry/internal/packageref"
 	"github.com/jbaruch/agentic-context-registry/internal/realize"
 	"go.yaml.in/yaml/v4"
@@ -487,7 +487,7 @@ func loadRootStateFiles(projectRoot *os.Root, includeLock bool) (State, []realiz
 		if !files[0].BeforeExists && len(lock.Dependencies) != 0 {
 			return State{}, nil, ErrMissingProjectWithLock
 		}
-		return State{}, nil, err
+		return State{}, nil, cli.BindProject(err, projectRoot.Name())
 	}
 	if required, agentID := requiredAdapterSchema(project.Agents); project.SchemaVersion < required {
 		return State{}, nil, diagnostic.WithAdvice(fmt.Errorf("%s selects %s under schemaVersion %d", ProjectFilename, agentID, project.SchemaVersion), fmt.Sprintf("set schemaVersion %d in %s", required, ProjectFilename))

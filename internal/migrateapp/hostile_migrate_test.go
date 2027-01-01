@@ -17,6 +17,7 @@ import (
 	"testing"
 	"testing/synctest"
 
+	"github.com/jbaruch/agentic-context-registry/internal/adaptertest"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/migrate"
@@ -78,6 +79,7 @@ func (github *multiRepoGitHub) DownloadReleaseAsset(context.Context, dependency.
 // writes ACR state and natives, every Tessl-owned byte and mode is frozen, the
 // second apply is inert, and --finalize writes nothing at all.
 func TestHostileEndToEndCoexistenceApplyAndFinalizeOnBothManifestShapes(t *testing.T) {
+	adaptertest.DisableCursorImports(t)
 	project := seedDualManifestConsumer(t)
 	github := newMultiRepoGitHub(map[string][]byte{
 		"example/alpha": hostileArchive(t, "example/alpha", map[string]string{

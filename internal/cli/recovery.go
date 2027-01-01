@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -23,17 +24,14 @@ type commandLine struct {
 // command inherits only options its own parser accepts. A retry keeps its operands.
 func RecoveryCommand(ctx context.Context, command Command, agents []string) string {
 	line, _ := ctx.Value(commandLineKey{}).(commandLine)
-	return line.recoveryCommand(command, agents, false)
+	return line.recoveryCommand(command, agents)
 }
 
-// InitAgentFlags carries the complete agent selection and its sharing opt-in.
-func InitAgentFlags(agents []string, shared bool) []string {
+// InitAgentFlags carries the complete agent selection.
+func InitAgentFlags(agents []string) []string {
 	var args []string
 	for _, agent := range agents {
 		args = append(args, "--agent", agent)
-	}
-	if shared && slices.Contains(agents, "antigravity") {
-		args = append(args, "--shared-skills")
 	}
 	return args
 }
@@ -56,6 +54,13 @@ func IsFirstInstall(ctx context.Context) bool {
 	return line.firstInstall
 }
 
+// IsInit reports whether the operator ran acr init, including the
+// realization init runs after saving a changed selection.
+func IsInit(ctx context.Context) bool {
+	line, _ := ctx.Value(commandLineKey{}).(commandLine)
+	return line.command == CommandInit
+}
+
 // AfterSetupCommand finishes the original operation after applying a setup choice.
 // First-install choices already include their own install command.
 func AfterSetupCommand(ctx context.Context, command Command) string {
@@ -64,26 +69,26 @@ func AfterSetupCommand(ctx context.Context, command Command) string {
 	case line.command == CommandInstall || command == CommandInit:
 		return ""
 	default:
-		return line.recoveryCommand(command, []string{}, false)
+		return line.recoveryCommand(command, []string{})
 	}
 }
 
 // SetupRecoveryCommand carries a verified selection through setup and the original install.
-func SetupRecoveryCommand(ctx context.Context, agents []string, shared bool) string {
+func SetupRecoveryCommand(ctx context.Context, agents []string) string {
 	line, _ := ctx.Value(commandLineKey{}).(commandLine)
 	if line.firstInstall {
-		return line.recoveryCommand(CommandInstall, agents, shared)
+		return line.recoveryCommand(CommandInstall, agents)
 	}
-	setup := line.recoveryCommand(CommandInit, agents, shared)
+	setup := line.recoveryCommand(CommandInit, agents)
 	if line.command != CommandInit {
 		apply := line
 		apply.options = slices.DeleteFunc(slices.Clone(line.options), func(option []string) bool { return option[0] == "--dry-run" })
 		if len(apply.options) != len(line.options) {
-			setup += "\nWhen ready to save this selection, run " + apply.recoveryCommand(CommandInit, agents, shared)
+			setup += "\nWhen ready to save this selection, run " + apply.recoveryCommand(CommandInit, agents)
 		}
 	}
 	if line.command == CommandInstall {
-		setup += "\nThen retry: " + line.recoveryCommand(CommandInstall, agents, shared)
+		setup += "\nThen retry: " + line.recoveryCommand(CommandInstall, agents)
 	}
 	return setup
 }
@@ -95,7 +100,20 @@ func InstallAfterSetupCommand(ctx context.Context) string {
 		name, _, _ := strings.Cut(option[0], "=")
 		return name == "--freshness"
 	})
-	return line.recoveryCommand(CommandInstall, []string{}, false)
+	return line.recoveryCommand(CommandInstall, []string{})
+}
+
+// RealizeRecoveryCommand retains the effective project and preview mode even
+// when realization is invoked by a service or as a step of another command.
+func RealizeRecoveryCommand(ctx context.Context, project string, agents []string, dryRun bool) string {
+	line, _ := ctx.Value(commandLineKey{}).(commandLine)
+	if line.project == "" {
+		line.project = project
+	}
+	if dryRun && !slices.ContainsFunc(line.options, func(option []string) bool { return option[0] == "--dry-run" }) {
+		line.options = append(slices.Clone(line.options), []string{"--dry-run"})
+	}
+	return line.recoveryCommand(CommandRealize, agents)
 }
 
 // ReviewSelectionCommand keeps the original scope when discovery suggests a runner.
@@ -108,12 +126,12 @@ func (line commandLine) withReviewRunner(runner string) string {
 	if runner != "" {
 		line.options = append([][]string{{"--runner", runner}}, line.options...)
 	}
-	return line.recoveryCommand(CommandReview, nil, false)
+	return line.recoveryCommand(CommandReview, nil)
 }
 
-func (line commandLine) recoveryCommand(command Command, agents []string, shared bool) string {
+func (line commandLine) recoveryCommand(command Command, agents []string) string {
 	args := []string{"acr", string(command)}
-	args = append(args, InitAgentFlags(agents, shared)...)
+	args = append(args, InitAgentFlags(agents)...)
 	for _, option := range line.options {
 		name, _, _ := strings.Cut(option[0], "=")
 		if name == "--project" || name == "--agent" && (agents != nil || command != line.command) {
@@ -199,4 +217,55 @@ func recoveryWord(word string, quote bool) string {
 	}
 	out.WriteString("'")
 	return out.String()
+}
+
+// AgentProjectCommand scopes a suggested command to the selected adapters.
+func AgentProjectCommand(project string, agents []string, command string, args ...string) string {
+	words := append([]string{"acr", command}, args...)
+	for _, agent := range agents {
+		words = append(words, "--agent", agent)
+	}
+	return ProjectCommand(project, words...)
+}
+
+// WithCommand attaches a project-wide recovery command to a diagnostic from
+// a validator that has no project directory. The CLI supplies the actual root.
+func WithCommand(cause error, remedy, command string, args ...string) error {
+	return &projectCommandError{cause: diagnostic.WithAdvice(cause, remedy), command: command, args: args}
+}
+
+// WithRealizeRetry repeats realization for the invocation's selected agents.
+func WithRealizeRetry(cause error, remedy string) error {
+	return &projectCommandError{cause: diagnostic.WithAdvice(cause, remedy), command: "realize", useSelection: true}
+}
+
+type projectCommandError struct {
+	useSelection bool
+	cause        error
+	command      string
+	args         []string
+}
+
+func (e *projectCommandError) Error() string       { return e.cause.Error() }
+func (e *projectCommandError) Unwrap() error       { return e.cause }
+func (e *projectCommandError) TextMessage() string { return diagnostic.AdviceText(e.cause) }
+
+// errorRecoveryCommand renders a validator’s remedy for this invocation.
+func errorRecoveryCommand(err error, project string, agents []string) string {
+	var e *projectCommandError
+	if !errors.As(err, &e) || e.command == "" {
+		return ""
+	}
+	if !e.useSelection {
+		agents = nil
+	}
+	return AgentProjectCommand(project, agents, e.command, e.args...)
+}
+
+// BindProject supplies the checkout for a validation error returned by a project API.
+func BindProject(err error, project string) error {
+	if command := errorRecoveryCommand(err, project, nil); command != "" {
+		return &projectCommandError{cause: diagnostic.WithAdvice(err, command)}
+	}
+	return err
 }

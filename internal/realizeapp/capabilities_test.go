@@ -13,7 +13,7 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 )
 
-func TestInstallCapabilityPreflightOwnerReport(t *testing.T) {
+func TestInstallCapabilityPreflightAcceptsAntigravityRulesAndSkills(t *testing.T) {
 	root, err := os.OpenRoot(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -32,12 +32,31 @@ func TestInstallCapabilityPreflightOwnerReport(t *testing.T) {
 	}
 	project := dependency.Project{Agents: []string{"antigravity"}, Freshness: "none"}
 	err = checkProjectCapabilities(t.Context(), root, &project, packages, cli.CommandInstall)
-	var refusal *cli.Error
-	const want = `antigravity cannot load 35 rules from jbaruch/coding-policy, jbaruch/software-factory.
-7 skills pending for Antigravity.
-  - Antigravity needs a companion agent that writes rules to root AGENTS.md (Codex or Claude Code).
-Nothing was written.`
-	if !errors.As(err, &refusal) || refusal.Message != want || !project.SharedSkills {
+	if err != nil || !project.SharedSkills {
 		t.Fatalf("proposed sharedSkills=%v, error %v", project.SharedSkills, err)
+	}
+}
+
+// The installed-agent advice only needs the refusal, so it gets no
+// alternative selections to render.
+func TestRefusalOnlyCheckSearchesNoAlternatives(t *testing.T) {
+	packages := []adapter.Package{{Source: "github:example/scripts", Root: fstest.MapFS{"run.sh": &fstest.MapFile{Data: []byte("#!/bin/sh\n"), Mode: 0o755}}}}
+	packages[0].Manifest.Artifacts.Scripts = []manifest.ScriptArtifact{{ID: "run", Path: "run.sh"}}
+	for _, refusalOnly := range []bool{false, true} {
+		root, err := os.OpenRoot(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer root.Close()
+		ctx := WithSelectionChoice(t.Context(), nil)
+		if refusalOnly {
+			ctx = WithRefusalOnly(t.Context())
+		}
+		project := dependency.Project{Agents: []string{"claude-code", "grok"}, Freshness: "none"}
+		err = checkProjectCapabilities(ctx, root, &project, packages, cli.CommandCheck)
+		var refused *adapter.UnsupportedError
+		if !errors.As(err, &refused) || (len(refused.Choices) == 0) != refusalOnly {
+			t.Fatalf("refusal only %v: error %v", refusalOnly, err)
+		}
 	}
 }
