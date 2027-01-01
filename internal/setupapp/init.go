@@ -219,16 +219,24 @@ func (application *Application) expandAllAgents(ctx context.Context, invocation 
 		}
 		conflicts := slices.DeleteFunc(layout.Conflicts(detected), func(c adapter.SelectionConflict) bool { return c.Kind == adapter.ConflictAntigravityRules })
 		if len(conflicts) != 0 {
-			options, err := realizeapp.VerifiedRemovals(detected, conflicts[0].Agents[0], func(ids []string) (bool, bool, error) {
+			fits := func(ids []string) (bool, bool, error) {
 				trial := layout
 				trial.SharedSkills = stored.SharedSkills || invocation.SharedSkills || slices.Contains(ids, "antigravity")
 				return len(trial.Conflicts(ids)) == 0, trial.SharedSkills, nil
-			})
+			}
+			options, err := realizeapp.VerifiedRemovals(detected, conflicts[0].Agents[0], fits)
 			if err != nil {
 				return invocation, err
 			}
 			message := fmt.Sprintf("--agent all would select %s\n%s\nnothing was written\nName the agents instead.", strings.Join(detected, ", "), explain(conflicts[0], layout.Contents).reason)
-			lines := append([]string{message}, realizeapp.SelectionCommands(ctx, options, !stored.SharedSkills)...)
+			commands := realizeapp.SelectionCommands(ctx, options, !stored.SharedSkills)
+			if len(commands) == 0 {
+				compatible, _ := setup.Compatible(nil, detected, layout)
+				if valid, shared, _ := fits(compatible); valid && len(compatible) != 0 {
+					commands = []string{"Retry with: " + cli.SetupRecoveryCommand(ctx, compatible, !stored.SharedSkills && shared)}
+				}
+			}
+			lines := append([]string{message}, commands...)
 			return invocation, &cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Actionable: true, Message: strings.Join(lines, "\n")}
 		}
 	}
