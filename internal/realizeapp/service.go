@@ -591,7 +591,12 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 	}
 	if (len(selected) == 0 || completeRemoval) && expectedFiles != nil && (autoAntigravity || conflictingSharing) {
 		before := state.Project.SharedSkills
-		if err := checkProjectCapabilities(ctx, root, &state.Project, packages, command); err != nil {
+		checking := command
+		if removal != nil {
+			// Name the person's uninstall in the retry, not a realize they never ran.
+			checking = cli.CommandUninstall
+		}
+		if err := checkProjectCapabilities(ctx, root, &state.Project, packages, checking); err != nil {
 			return Result{}, err
 		}
 		if state.Project.SharedSkills != before {
