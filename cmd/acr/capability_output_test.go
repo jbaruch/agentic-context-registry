@@ -752,3 +752,36 @@ func TestFirstInstallConflictCommands(t *testing.T) {
 		}
 	}
 }
+
+// Uninstall renews the tracked record, so it must select the layout check selects.
+func TestUninstallRestoresSharedAntigravitySkills(t *testing.T) {
+	t.Setenv("CURSOR_USER_DATA_DIR", t.TempDir())
+	p := newGitJourneyProject(t)
+	parent := t.TempDir()
+	plugin := func(name, rule, extra string) {
+		reverify2Put(t, parent, name+"/agent-plugin.yaml", "schemaVersion: 5\nname: example/"+name+"\nversion: 1.0.0\nsource:\n  repository: https://github.com/example/"+name+"\nartifacts:\n  rules:\n    - {id: always, path: rules/always.md, activation: {mode: always}}\n"+extra, 0644)
+		reverify2Put(t, parent, name+"/rules/always.md", rule, 0644)
+	}
+	plugin("alpha", strings.Repeat("see skills/release/SKILL.md\n", 40), "  skills:\n    - {id: release, path: skills/release}\n")
+	reverify2Put(t, parent, "alpha/skills/release/SKILL.md", "---\nname: release\ndescription: Release\n---\nBody.\n", 0644)
+	plugin("beta", "small\n", "")
+	p.run(0, "init", "--agent", "antigravity", "--agent", "codex", "--agent", "cursor", "--track", "--freshness", "none", "--non-interactive")
+	p.run(0, "install", filepath.Join(parent, "alpha"), "--non-interactive")
+	p.run(0, "install", filepath.Join(parent, "beta"), "--non-interactive")
+	shared, err := os.ReadFile(filepath.Join(p.root, "AGENTS.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Shared links are one byte longer each, so only the native folders fit.
+	reverify2Put(t, parent, "beta/rules/always.md", strings.Repeat("x", 24_000-len(shared)+20)+"\n", 0644)
+	p.run(0, "install", "--non-interactive")
+	if loadJourneyState(t, p).Project.SharedSkills {
+		t.Fatal("padded project kept shared skills")
+	}
+	p.run(0, "uninstall", "github:example/beta")
+	p.run(0, "verify")
+	p.run(0, "check")
+	if !loadJourneyState(t, p).Project.SharedSkills {
+		t.Fatal("uninstall kept native folders although sharing fits")
+	}
+}

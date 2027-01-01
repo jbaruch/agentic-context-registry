@@ -571,7 +571,9 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 	if invocation != nil {
 		command = invocation.Command
 	}
-	autoAntigravity := invocation != nil && (command == cli.CommandRealize || command == cli.CommandUpdate || command == cli.CommandCheck) && slices.Contains(agentIDs, "antigravity")
+	// A complete uninstall renews the whole record, so it selects the layout check would.
+	completeRemoval := removal != nil && ownsShared && incompatible == nil
+	autoAntigravity := (completeRemoval || invocation != nil && (command == cli.CommandRealize || command == cli.CommandUpdate || command == cli.CommandCheck)) && slices.Contains(agentIDs, "antigravity")
 	conflictingSharing := contents.Skills && state.Project.SharedSkills && len(visible.SkillLayout(adapter.WithDefaultSkillSettings(ctx)).DuplicateSkills()) > 0
 	if conflictingSharing && command == cli.CommandFreshness {
 		persisted, _, err := dependency.LoadRootStateFiles(root)
@@ -587,7 +589,7 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 			Reason: fmt.Sprintf("sharedSkills would load package skills twice with the current agent settings. Run %s to update the project layout", cli.ProjectCommand(projectDirectory, "acr", retry)),
 		}}}
 	}
-	if len(selected) == 0 && expectedFiles != nil && (autoAntigravity || conflictingSharing) {
+	if (len(selected) == 0 || completeRemoval) && expectedFiles != nil && (autoAntigravity || conflictingSharing) {
 		before := state.Project.SharedSkills
 		if err := checkProjectCapabilities(ctx, root, &state.Project, packages, command); err != nil {
 			return Result{}, err
@@ -598,10 +600,10 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 				return Result{}, err
 			}
 		}
-		projectAgents = slices.Concat(state.Project.Agents, retainedAgents)
+		projectAgents = slices.Concat(agentIDs, state.Project.Agents, retainedAgents)
 		visible = adapter.Selection{Agents: projectAgents, SharedSkills: state.Project.SharedSkills || retainedShared}
 		skillLayout = visible.SkillLayout(ctx)
-		adapters, agentIDs, err = selectAdapters(state.Project.Agents, skillLayout)
+		adapters, agentIDs, err = selectAdapters(agentIDs, skillLayout)
 		if err != nil {
 			return Result{}, err
 		}
