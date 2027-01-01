@@ -65,6 +65,7 @@ func TestDeclarationRemovalKeepsUnrelatedYAML(t *testing.T) {
 		{"pin local dependency", local, canonical + "  - {source: github:team/plugin, requested: v1.0.0}\n" + sibling, "  - source: github:team/plugin\n    requested: v1.0.0 # policy\n"},
 		{"resume", "  - source: github:team/plugin\n    requested: latest\n    hold:\n      pin: v1.0.0\n      rejected: v2.0.0\n      reason: |-\n        Keep the API stable.\n        Reviewed by the team.\n", canonical + "  - {source: github:team/plugin, requested: latest}\n" + sibling, "  - source: github:team/plugin\n    requested: latest\n"},
 		{"uninstall", local, canonical + sibling, ""},
+		{"uninstall with a hyphen in the entry comment", "  - # team-owned\n    source: github:team/plugin\n    requested: latest\n", canonical + sibling, ""},
 		{"resume after a wrapped reason", wrapped, canonical + "  - {source: github:team/plugin, requested: latest}\n" + sibling, "  - source: github:team/plugin\n    requested: latest\n  # next\n"},
 		{"uninstall after a wrapped reason", wrapped, canonical + sibling, "  # next\n"},
 	} {
