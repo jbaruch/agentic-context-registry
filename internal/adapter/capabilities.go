@@ -171,7 +171,7 @@ func unsupportedCombinations(adapters []Adapter, packages []Package) []Unsupport
 			}
 			for _, hook := range pkg.Manifest.Artifacts.Hooks {
 				if !artifacts[ArtifactHook] || !events[hook.Event] ||
-					(descriptor.ID == "grok" || descriptor.ID == "copilot") && IsBuiltinFreshnessHook(pkg.Source, hook.ID, hook.Path) {
+					(descriptor.ID == "grok" || descriptor.ID == "copilot" || descriptor.ID == "opencode") && IsBuiltinFreshnessHook(pkg.Source, hook.ID, hook.Path) {
 					found = append(found, UnsupportedCombination{AdapterID: descriptor.ID, Source: pkg.Source, ArtifactID: hook.ID, Kind: ArtifactHook, Event: hook.Event})
 				}
 			}

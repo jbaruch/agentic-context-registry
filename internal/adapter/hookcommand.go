@@ -29,7 +29,7 @@ func HookToolMatcher(adapterID, tool string) string {
 			return "Bash"
 		case "cursor":
 			return "Shell"
-		case "copilot":
+		case "copilot", "opencode":
 			return "bash"
 		case "antigravity":
 			return "run_command"

@@ -1,11 +1,13 @@
-// Package opencode realizes rules and skills for OpenCode.
+// Package opencode realizes rules, skills and hooks for OpenCode.
 //
-// OpenCode runs hooks as JavaScript plugins, which ACR does not write, so this
-// adapter supports rules and skills only.
+// OpenCode runs hooks as JavaScript plugins. Each package hook becomes one
+// generated plugin under .opencode/plugins that hands the event to the hook's
+// own command through the shared runtime in .opencode/hooks/acr-hook.js.
 package opencode
 
 import (
 	"context"
+	"slices"
 
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
 	"github.com/jbaruch/agentic-context-registry/internal/manifest"
@@ -49,11 +51,12 @@ func (Adapter) Detect(_ context.Context, request adapter.DetectRequest) (adapter
 }
 
 func (Adapter) SupportedArtifacts() []adapter.ArtifactKind {
-	return []adapter.ArtifactKind{adapter.ArtifactRule, adapter.ArtifactSkill}
+	return []adapter.ArtifactKind{adapter.ArtifactHook, adapter.ArtifactRule, adapter.ArtifactSkill}
 }
 
-// SupportedEvents is empty: OpenCode has no command hooks for ACR to write.
-func (Adapter) SupportedEvents() []manifest.HookEvent { return nil }
+// SupportedEvents lists every hook event except session-end, which OpenCode
+// never emits.
+func (Adapter) SupportedEvents() []manifest.HookEvent { return slices.Clone(supportedEvents) }
 
 func (candidate Adapter) Plan(_ context.Context, request adapter.PlanRequest) (adapter.NativePlan, error) {
 	files, err := candidate.skillFiles(request.Packages)
@@ -64,7 +67,9 @@ func (candidate Adapter) Plan(_ context.Context, request adapter.PlanRequest) (a
 	for _, file := range files {
 		items = append(items, adapter.PlanItem{Owner: file.Owner, Target: file.Target, Kind: adapter.OutputGeneratedFile, Mode: file.Mode})
 	}
-	return adapter.NativePlan{Adapter: candidate.Descriptor(), Items: items}, nil
+	plan := adapter.NativePlan{Adapter: candidate.Descriptor(), Items: items}
+	err = planHooks(&plan, request.Packages)
+	return plan, err
 }
 
 func (candidate Adapter) Render(_ context.Context, request adapter.RenderRequest) ([]adapter.Output, error) {
@@ -79,11 +84,15 @@ func (candidate Adapter) Render(_ context.Context, request adapter.RenderRequest
 			File: &adapter.GeneratedFile{Owner: file.Owner, Content: file.Content},
 		})
 	}
-	return outputs, nil
+	hooks, err := renderHooks(request.Packages)
+	return append(outputs, hooks...), err
 }
 
 func (Adapter) Validate(_ context.Context, request adapter.ValidateRequest) error {
-	return adapter.ValidateFileProjection(request, SkillsRoot)
+	if err := adapter.ValidateFileProjection(request, SkillsRoot); err != nil {
+		return err
+	}
+	return validateHooks(request)
 }
 
 func (candidate Adapter) skillFiles(packages []adapter.Package) ([]adapter.SkillFile, error) {

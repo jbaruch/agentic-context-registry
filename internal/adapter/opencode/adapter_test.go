@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/jbaruch/agentic-context-registry/internal/adapter"
+	"github.com/jbaruch/agentic-context-registry/internal/manifest"
 )
 
 func TestDescriptorAndCapabilities(t *testing.T) {
@@ -17,11 +18,13 @@ func TestDescriptorAndCapabilities(t *testing.T) {
 	if got := native.Descriptor(); got != want {
 		t.Fatalf("descriptor = %+v, want %+v", got, want)
 	}
-	if got, want := native.SupportedArtifacts(), []adapter.ArtifactKind{adapter.ArtifactRule, adapter.ArtifactSkill}; !reflect.DeepEqual(got, want) {
+	if got, want := native.SupportedArtifacts(), []adapter.ArtifactKind{adapter.ArtifactHook, adapter.ArtifactRule, adapter.ArtifactSkill}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("artifacts = %v, want %v", got, want)
 	}
-	if events := native.SupportedEvents(); len(events) != 0 {
-		t.Fatalf("events = %v, want none: OpenCode runs hooks as JavaScript plugins", events)
+	// OpenCode never emits session-end.
+	wantEvents := []manifest.HookEvent{manifest.HookPostToolUse, manifest.HookPreToolUse, manifest.HookSessionStart, manifest.HookStop, manifest.HookUserPromptSubmit}
+	if got := native.SupportedEvents(); !reflect.DeepEqual(got, wantEvents) {
+		t.Fatalf("events = %v, want %v", got, wantEvents)
 	}
 	if got := native.SkillsRoot(); got != SkillsRoot {
 		t.Fatalf("skills root = %q, want %q", got, SkillsRoot)

@@ -14,7 +14,7 @@ import (
 // with a maximum of 3; use 3 to leave time for the SessionEnd watchdog:
 // https://learn.chatgpt.com/docs/hooks#configuration
 func HookTimeoutSeconds(agent string, event manifest.HookEvent) int {
-	if agent == "antigravity" || agent == "copilot" {
+	if agent == "antigravity" || agent == "copilot" || agent == "opencode" {
 		return 30
 	}
 	if agent == "grok" {
