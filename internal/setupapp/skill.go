@@ -16,6 +16,7 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/adapter/copilot"
 	"github.com/jbaruch/agentic-context-registry/internal/adapter/cursor"
 	"github.com/jbaruch/agentic-context-registry/internal/adapter/grok"
+	"github.com/jbaruch/agentic-context-registry/internal/adapter/opencode"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
@@ -46,6 +47,8 @@ func skillLocation(agent string, project bool) (directory, override string) {
 			return grok.SkillsRoot, ""
 		case "copilot":
 			return copilot.SkillsRoot, ""
+		case "opencode":
+			return opencode.SkillsRoot, ""
 		case "antigravity":
 			return realize.SharedSurfaceRoot, ""
 		}
@@ -59,7 +62,7 @@ func skillLocation(agent string, project bool) (directory, override string) {
 		return cursor.SkillsRoot, ""
 	case "grok":
 		return grok.SkillsRoot, ""
-	case "copilot", "antigravity":
+	case "copilot", "opencode", "antigravity":
 		return realize.SharedSurfaceRoot, ""
 	}
 	return "", ""
@@ -253,7 +256,7 @@ func RunSkill(ctx context.Context, invocation cli.Invocation, host setup.Host, v
 			if invocation.SkillProject {
 				scope = " --project"
 			}
-			remedy := "Run acr skill setup" + scope + " --agent NAME (codex, claude-code, cursor, antigravity, grok or copilot)."
+			remedy := "Run acr skill setup" + scope + " --agent NAME (codex, claude-code, cursor, antigravity, grok, copilot or opencode)."
 			result.ExitCode = cli.ExitConflict
 			opErr = cli.NewActionableError(cli.Error{ExitCode: cli.ExitConflict, Code: "no_skill_agent", Message: "No agent selected.", Remedy: remedy, TextMessage: "No agent selected. " + remedy})
 			preview = true

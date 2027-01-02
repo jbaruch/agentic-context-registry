@@ -444,6 +444,7 @@ func TestAdapterProjectSchema(t *testing.T) {
 		{[]string{"codex", "grok"}, "[codex, grok]", "grok", 7},
 		{[]string{"antigravity", "grok"}, "[antigravity, grok]", "grok", 7},
 		{[]string{"codex", "copilot"}, "[codex, copilot]", "copilot", 13},
+		{[]string{"codex", "opencode"}, "[codex, opencode]", "opencode", 14},
 	} {
 		for version := MinimumSchemaVersion; version <= max(grokSchemaVersion, adapter.required); version++ {
 			t.Run(adapter.yaml+"/"+strconv.Itoa(version), func(t *testing.T) {

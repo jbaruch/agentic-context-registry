@@ -2,7 +2,7 @@
 
 `internal/adapter` is the versioned boundary between native agent renderers and the transactional realization engine described in [`docs/realization.md`](realization.md). An adapter inspects resolved packages and the project tree and renders data-only `Output` values; it never writes files and never constructs a `realize.Intent` directly. `compileOutputs` is the only trusted bridge from adapter output to `realize.Intent`.
 
-This package defines the generic contract, the compilation guard, and a `Coordinator` library that resolves a fixed set of adapters against resolved packages. The shipped native implementations are `antigravity` at `1.0.0`, `claude-code` at adapter version `1.0.7`, `codex` at `1.1.1`, `cursor` at `1.1.2`, `grok` at `1.2.0`, and `copilot` at `1.0.0`, all at boundary version `1`. `internal/adaptertest` supplies shared golden fixtures plus reference and hostile adapters used to exercise the boundary end to end.
+This package defines the generic contract, the compilation guard, and a `Coordinator` library that resolves a fixed set of adapters against resolved packages. The shipped native implementations are `antigravity` at `1.0.0`, `claude-code` at adapter version `1.0.7`, `codex` at `1.1.1`, `cursor` at `1.1.2`, `grok` at `1.2.0`, `copilot` at `1.0.0`, and `opencode` at `1.0.0`, all at boundary version `1`. `internal/adaptertest` supplies shared golden fixtures plus reference and hostile adapters used to exercise the boundary end to end.
 
 ## Native adapters
 
@@ -32,13 +32,13 @@ A rule resolves against the installed tree of the adapter that owns its instruct
 
 An include naming an instruction host this run writes resolves even when that file is absent right now. Deselecting every Markdown adapter removes an ACR-created host while a user's `@AGENTS.md` in another file survives, and reselecting has to discover the host before it can regenerate it; without this, reselection refuses with `unresolved_include` and the only way out is for the user to delete their own import. An include naming anything else that does not resolve is still a refusal.
 
-| Artifact | Claude Code | Codex | Cursor | Antigravity | Grok | Copilot |
-| --- | --- | --- | --- | --- | --- | --- |
-| Rules | Shared `CLAUDE.md`/`AGENTS.md` managed block | Shared `AGENTS.md` managed block | `.cursor/rules/<name>.mdc` | Shared root `AGENTS.md` block | One managed block in `AGENTS.md`, `CLAUDE.md`, or `.claude/CLAUDE.md` | Reused instruction host or root `AGENTS.md` |
-| Skills | `.claude/skills/<name>/**` | `.codex/skills/<name>/**` | `.cursor/skills/<name>/**` | `.agents/skills/<name>/**` | `.grok/skills/<name>/**`, or the one Claude Code, Cursor, or shared tree that is also written | `.github/skills/<name>/**` or the one Claude Code or shared tree that is written |
-| Scripts | `.claude/scripts/<name>/<basename>` | `.codex/scripts/<name>/<basename>` | `.cursor/scripts/<name>/<basename>` | Selected script producer | Refused | Refused |
-| Hook executable | `.claude/hooks/<name>/<basename>` | `.codex/hooks/<name>/<basename>` | `.cursor/hooks/<name>/<basename>` | `.agent/hooks/<name>/<basename>` | `.grok/hooks/<name>/<basename>` with shared translator `.grok/hooks/acr-hook.py` | Claude Code executable or `.github/hooks/<name>/<basename>` with translator `.github/hooks/acr-hook.py` |
-| Hook configuration | `.claude/settings.json` | `.codex/config.toml` | `.cursor/hooks.json` | `.agent/hooks.json` | `.grok/hooks/acr.json` | `.claude/settings.json` or `.github/hooks/acr.json` |
+| Artifact | Claude Code | Codex | Cursor | Antigravity | Grok | Copilot | OpenCode |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Rules | Shared `CLAUDE.md`/`AGENTS.md` managed block | Shared `AGENTS.md` managed block | `.cursor/rules/<name>.mdc` | Shared root `AGENTS.md` block | One managed block in `AGENTS.md`, `CLAUDE.md`, or `.claude/CLAUDE.md` | Reused instruction host or root `AGENTS.md` | The `AGENTS.md` or `CLAUDE.md` OpenCode loads |
+| Skills | `.claude/skills/<name>/**` | `.codex/skills/<name>/**` | `.cursor/skills/<name>/**` | `.agents/skills/<name>/**` | `.grok/skills/<name>/**`, or the one Claude Code, Cursor, or shared tree that is also written | `.github/skills/<name>/**` or the one Claude Code or shared tree that is written | `.opencode/skills/<name>/**` or the one Claude Code or shared tree that is written |
+| Scripts | `.claude/scripts/<name>/<basename>` | `.codex/scripts/<name>/<basename>` | `.cursor/scripts/<name>/<basename>` | Selected script producer | Refused | Refused | Refused |
+| Hook executable | `.claude/hooks/<name>/<basename>` | `.codex/hooks/<name>/<basename>` | `.cursor/hooks/<name>/<basename>` | `.agent/hooks/<name>/<basename>` | `.grok/hooks/<name>/<basename>` with shared translator `.grok/hooks/acr-hook.py` | Claude Code executable or `.github/hooks/<name>/<basename>` with translator `.github/hooks/acr-hook.py` | Not written |
+| Hook configuration | `.claude/settings.json` | `.codex/config.toml` | `.cursor/hooks.json` | `.agent/hooks.json` | `.grok/hooks/acr.json` | `.claude/settings.json` or `.github/hooks/acr.json` | Not written |
 
 Grok emits these hook artifacts in Linux and macOS Git checkouts only when at least one supported package hook is realized. See [Grok](#grok) for runtime requirements and the scope of native verification.
 
@@ -46,14 +46,14 @@ Claude and Codex rule bundles reuse the preservation compiler's include graph. I
 
 The neutral hook vocabulary maps as follows:
 
-| Manifest event | Claude Code | Codex | Cursor | Antigravity | Grok | Copilot |
-| --- | --- | --- | --- | --- | --- | --- |
-| `session-start` | `SessionStart` | `SessionStart` | `sessionStart` | `SessionStart` | `SessionStart` (side effects) | `sessionStart` |
-| `session-end` | `SessionEnd` | `SessionEnd` | `sessionEnd` | Skipped with notice | `SessionEnd` (side effects) | `sessionEnd` (side effects) |
-| `user-prompt-submit` | `UserPromptSubmit` | `UserPromptSubmit` | `beforeSubmitPrompt` | Skipped with notice | `UserPromptSubmit` | `userPromptSubmitted` (side effects) |
-| `pre-tool-use` | `PreToolUse` | `PreToolUse` | `preToolUse` | `PreToolUse` | `PreToolUse` | `preToolUse` |
-| `post-tool-use` | `PostToolUse` | `PostToolUse` | `postToolUse` | `PostToolUse` | `PostToolUse` (side effects) | `postToolUse` |
-| `stop` | `Stop` | `Stop` | `stop` | `Stop` | `Stop` (turn end only) | `agentStop` |
+| Manifest event | Claude Code | Codex | Cursor | Antigravity | Grok | Copilot | OpenCode |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `session-start` | `SessionStart` | `SessionStart` | `sessionStart` | `SessionStart` | `SessionStart` (side effects) | `sessionStart` | Skipped with notice |
+| `session-end` | `SessionEnd` | `SessionEnd` | `sessionEnd` | Skipped with notice | `SessionEnd` (side effects) | `sessionEnd` (side effects) | Skipped with notice |
+| `user-prompt-submit` | `UserPromptSubmit` | `UserPromptSubmit` | `beforeSubmitPrompt` | Skipped with notice | `UserPromptSubmit` | `userPromptSubmitted` (side effects) | Skipped with notice |
+| `pre-tool-use` | `PreToolUse` | `PreToolUse` | `preToolUse` | `PreToolUse` | `PreToolUse` | `preToolUse` | Skipped with notice |
+| `post-tool-use` | `PostToolUse` | `PostToolUse` | `postToolUse` | `PostToolUse` | `PostToolUse` (side effects) | `postToolUse` | Skipped with notice |
+| `stop` | `Stop` | `Stop` | `stop` | `Stop` | `Stop` (turn end only) | `agentStop` | Skipped with notice |
 
 Hook entries are merged structurally. Claude uses command matcher groups in [shell form](https://code.claude.com/docs/en/hooks#command-hook-fields). The command anchors the executable to `CLAUDE_PROJECT_DIR`, falling back to the working directory, and passes the executable path and arguments as literal shell words. Ordinary `acr realize` upgrades existing exec-form settings and preserves other entries in the file. `acr check` reports the change before realization and reports a current state afterward. Codex emits native `[[hooks.<Event>]]` and `[[hooks.<Event>.hooks]]` tables. Codex runs a command hook with the session working directory as its cwd and exposes no project-root variable to it, so the command first walks from `$PWD` to the nearest `agents.yaml` — the marker every initialized ACR project carries — then runs `python3 -I` with the managed translator under that root. The translator inherits the session cwd, passes stdin bytes unchanged, and sets `CLAUDE_PROJECT_DIR` to the ACR project root. A launch with no `agents.yaml` above its cwd is refused rather than resolved to another project, so an enclosing Git repository can no longer capture a nested ACR consumer's hook. An empty inline array such as `Stop = []` under `[hooks]` means no hooks, so ACR replaces it with its own group and does not restore it on uninstall; ACR refuses the replacement if the brackets contain handlers or comments. The command leaves `hooks.state` trust data untouched. Codex discovers a project `.codex/` layer only from a trusted project root; nested non-Git launches need the recognized markers and trust its [advanced configuration](https://learn.chatgpt.com/docs/config-file/config-advanced) documents, and root startup is the supported default. Cursor uses command objects under `hooks.<event>`; it adds an owned root `version: 1` when missing, re-plans that field while the previous ledger records ACR ownership, preserves an existing unowned `version: 1`, and rejects any other schema value.
 
@@ -165,10 +165,22 @@ When the selection omits Claude Code, ACR writes Copilot package hooks to `.gith
 
 When Claude Code is selected, Copilot reuses the package hooks in `.claude/settings.json`. Live verification with Copilot CLI 1.0.125 ran an imported `SessionStart` hook from the trusted Git worktree root with both `CLAUDE_PROJECT_DIR` and `COPILOT_PROJECT_DIR` set to that root. Copilot uses Claude field names for Claude-named events. ACR leaves the Copilot hook file unwritten and retires any previous ACR-owned Copilot handlers on a full realization. A subset that keeps mismatched hook ownership can require both adapters. Copilot custom agents, plugins, prompts, and `.github/instructions` scoping remain outside this adapter.
 
-With a project instruction source, Codex, Copilot, Grok and Antigravity
+With a project instruction source, Codex, Copilot, Grok, OpenCode and Antigravity
 receive project instructions before package blocks in root `AGENTS.md`.
 Claude Code receives a root `CLAUDE.md` importing that host. Cursor reads
 `AGENTS.md` natively and retains its per-package `.mdc` rules.
+
+### OpenCode
+
+ACR detects [OpenCode](https://opencode.ai) from a regular `opencode.json`, `opencode.jsonc`, `.opencode/opencode.json` or `.opencode/opencode.jsonc`. Machine detection uses `opencode` on PATH or `~/.config/opencode`. The adapter writes rules and skills only. It was verified against a live OpenCode 1.19.6 with a mock model provider: the rules and skills reach the system prompt in each layout below. It has not been run against a real model.
+
+OpenCode loads `AGENTS.md` from a directory and falls back to `CLAUDE.md` only when `AGENTS.md` is absent, so it reads one instruction file and ignores the rest. Its documentation describes no `@` import syntax, so ACR counts only the file OpenCode loads. ACR writes a managed block per package in the file OpenCode loads, or reuses the host that Claude Code, Codex, Grok or Copilot writes. When the host would be a file OpenCode does not load, such as `.claude/CLAUDE.md`, `AGENTS.override.md`, or `CLAUDE.md` beside an `AGENTS.md`, realization raises `realization_failed` before writing. Add a standalone `@AGENTS.md` line to `CLAUDE.md` so ACR keeps the package rules in `AGENTS.md`, or remove `opencode` from `agents.yaml`. [OpenCode rules](https://opencode.ai/docs/rules)
+
+OpenCode discovers skills in `.opencode/skills`, `.claude/skills` and `.agents/skills`, and a skill found in a later source replaces one with the same name from an earlier source. ACR reuses `.claude/skills` when Claude Code writes it or `.agents/skills` when `sharedSkills: true`, and writes `.opencode/skills/<name>/` only when neither is in use. A subset that would leave a stale copy in `.opencode/skills` over a newer `.claude/skills` is refused. [OpenCode skills](https://opencode.ai/docs/skills)
+
+A subset with `--agent opencode` also needs the configured or retained Claude Code, Codex, Grok and Copilot producers, and a subset that leaves OpenCode out and would add a second rule or skill copy beside retained OpenCode output exits with `usage`, naming the agents to add. Select every configured agent when OpenCode uses the shared skill tree so the run refreshes the whole tree.
+
+OpenCode runs hooks as JavaScript or TypeScript plugins, which ACR does not write. A package hook produces `adapter_hook_skipped` for OpenCode, and so does the built-in freshness advisory. Package scripts are refused, as for Grok and Copilot. Setting `OPENCODE_DISABLE_CLAUDE_CODE=1` makes OpenCode skip `.claude` skills and `CLAUDE.md`, so a project that relies on OpenCode reusing Claude Code's files must not set it. `OPENCODE_DISABLE_CLAUDE_CODE_PROMPT=1` skips only `CLAUDE.md`. [OpenCode plugins](https://opencode.ai/docs/plugins)
 
 ## Contract
 

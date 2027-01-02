@@ -31,8 +31,8 @@ type instructionRoot struct {
 
 // buildRuleBundles plans package rule blocks for the selected adapters.
 // visible names every agent whose instruction files the project keeps:
-// configured, selected and retained. Grok and Copilot read their files, so when
-// either is visible the hosts are planned across every visible Markdown adapter
+// configured, selected and retained. Grok, Copilot and OpenCode read their
+// files, so when any is visible the hosts are planned across every visible Markdown adapter
 // and refused there, while only selected adapters receive outputs. That keeps
 // an --agent subset from writing a copy the whole project would refuse.
 func buildRuleBundles(project Snapshot, packages []Package, adapters []Adapter, visible, configured []string, compiler SharedCompiler, source []byte) (map[string]ruleBundleContributions, error) {
@@ -41,7 +41,7 @@ func buildRuleBundles(project Snapshot, packages []Package, adapters []Adapter, 
 		selected[candidate.Descriptor().ID] = true
 	}
 	planned := selected
-	if len(source) != 0 || selected["grok"] || selected["copilot"] || slices.Contains(visible, "grok") || slices.Contains(visible, "copilot") {
+	if len(source) != 0 || selected["grok"] || selected["copilot"] || selected["opencode"] || slices.Contains(visible, "grok") || slices.Contains(visible, "copilot") || slices.Contains(visible, "opencode") {
 		planned = maps.Clone(selected)
 		for _, id := range visible {
 			planned[id] = true
@@ -54,7 +54,7 @@ func buildRuleBundles(project Snapshot, packages []Package, adapters []Adapter, 
 		if _, err := planRuleHosts(project, planned, compiler, candidates); err != nil {
 			return nil, err
 		}
-		for _, id := range []string{"codex", "claude-code", "grok", "copilot", "cursor", "antigravity"} {
+		for _, id := range []string{"codex", "claude-code", "grok", "copilot", "opencode", "cursor", "antigravity"} {
 			if !slices.Contains(configured, id) && (len(configured) > 0 || !selected[id]) {
 				continue
 			}
@@ -76,7 +76,7 @@ func buildRuleBundles(project Snapshot, packages []Package, adapters []Adapter, 
 			addProjectBlock(result, "claude-code", "CLAUDE.md", "project-instructions-import", []byte("@AGENTS.md"))
 		}
 	} else {
-		if !planned["claude-code"] && !planned["codex"] && !planned["grok"] && !planned["copilot"] {
+		if !planned["claude-code"] && !planned["codex"] && !planned["grok"] && !planned["copilot"] && !planned["opencode"] {
 			return nil, nil
 		}
 		hasRules := false
@@ -258,6 +258,17 @@ func planRuleHosts(project Snapshot, planned map[string]bool, compiler SharedCom
 	if planned["copilot"] && len(roots) == 0 {
 		roots = append(roots, instructionRoot{adapterID: "copilot", path: "AGENTS.md"})
 	}
+	if planned["opencode"] && len(roots) == 0 {
+		files, err := instructionFiles(project, opencodeInstructionNames)
+		if err != nil {
+			return nil, err
+		}
+		root := "AGENTS.md"
+		if len(files) != 0 {
+			root = files[0]
+		}
+		roots = append(roots, instructionRoot{adapterID: "opencode", path: root})
+	}
 	if candidates != nil {
 		// The canonical host is planned even if only an alternate native root exists on disk.
 		roots = append(roots, instructionRoot{path: "AGENTS.md"})
@@ -311,8 +322,8 @@ func planRuleHosts(project Snapshot, planned map[string]bool, compiler SharedCom
 			return nil, fmt.Errorf("selected instruction roots %q have no shared host", groupRoots)
 		}
 		ownerAdapter := instructionHostOwner(group, host, graph)
-		if ownerAdapter == "grok" || ownerAdapter == "copilot" {
-			// Grok reads its root and not the files that root imports, so the
+		if ownerAdapter == "grok" || ownerAdapter == "copilot" || ownerAdapter == "opencode" {
+			// These agents read their root and not the files that root imports, so the
 			// block stays in the root and the user's imports stay as written.
 			host = group[0].path
 		} else if planned["grok"] && !slices.Contains(grokFiles, host) && !slices.Contains(grokInstructionNames, host) {
@@ -323,7 +334,47 @@ func planRuleHosts(project Snapshot, planned map[string]bool, compiler SharedCom
 		}
 		hosts = append(hosts, ruleHost{owner: ownerAdapter, path: host})
 	}
+	if planned["opencode"] {
+		if err := checkOpencodeRuleHosts(project, hosts, roots); err != nil {
+			return nil, err
+		}
+	}
 	return hosts, nil
+}
+
+// opencodeInstructionNames are the project files OpenCode reads. It loads
+// AGENTS.md from a directory and falls back to CLAUDE.md only when AGENTS.md is
+// absent, so a directory contributes one file.
+var opencodeInstructionNames = []string{"AGENTS.md", "CLAUDE.md"}
+
+// checkOpencodeRuleHosts refuses hosts OpenCode would not load. The file it
+// reads once realization has written the hosts is AGENTS.md when that exists or
+// is a host, else CLAUDE.md; one of the planned hosts must be that file.
+func checkOpencodeRuleHosts(project Snapshot, hosts []ruleHost, roots []instructionRoot) error {
+	files, err := instructionFiles(project, opencodeInstructionNames)
+	if err != nil {
+		return err
+	}
+	hostPaths := make([]string, len(hosts))
+	for index, host := range hosts {
+		hostPaths[index] = host.path
+	}
+	reads := ""
+	if len(files) != 0 {
+		reads = files[0]
+	}
+	if slices.Contains(hostPaths, "AGENTS.md") {
+		reads = "AGENTS.md"
+	} else if reads == "" && slices.Contains(hostPaths, "CLAUDE.md") {
+		reads = "CLAUDE.md"
+	}
+	if reads != "" && slices.Contains(hostPaths, reads) {
+		return nil
+	}
+	if reads == "" {
+		reads = "AGENTS.md"
+	}
+	return visibleRuleHostErrorf("opencode", ConflictOpencodeRuleHost, roots, "OpenCode loads %q, but package rules are planned in %q. OpenCode reads AGENTS.md in a directory, or CLAUDE.md when AGENTS.md is absent, and nothing else. Make the file that holds the rules import %s with a standalone @%s line, or remove opencode from agents.yaml", reads, hostPaths, reads, reads)
 }
 
 func readRuleInstructionRoot(project Snapshot, candidate string) (ObservedFile, string, error) {
@@ -401,7 +452,7 @@ func instructionHostOwner(group []instructionRoot, host string, graph Instructio
 		}
 	}
 	for _, root := range group {
-		if root.adapterID == "grok" || root.adapterID == "copilot" {
+		if root.adapterID == "grok" || root.adapterID == "copilot" || root.adapterID == "opencode" {
 			return root.adapterID
 		}
 	}
@@ -419,6 +470,17 @@ func CopilotInstructionHost(path string) bool {
 // project, resolving CLAUDE.md aliases to the files they point at.
 func CopilotInstructionHosts(project Snapshot) ([]string, error) {
 	return instructionFiles(project, copilotInstructionNames)
+}
+
+// OpencodeInstructionHost reports whether OpenCode reads this native path.
+func OpencodeInstructionHost(path string) bool {
+	return slices.Contains(opencodeInstructionNames, path)
+}
+
+// OpencodeInstructionHosts lists the instruction files OpenCode can load in
+// this project, resolving CLAUDE.md aliases to the files they point at.
+func OpencodeInstructionHosts(project Snapshot) ([]string, error) {
+	return instructionFiles(project, opencodeInstructionNames)
 }
 
 var grokInstructionNames = []string{"AGENTS.md", "CLAUDE.md", ".claude/CLAUDE.md"}

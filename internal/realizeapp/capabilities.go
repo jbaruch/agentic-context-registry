@@ -248,7 +248,7 @@ func selectionRefusal(ctx context.Context, root *os.Root, project dependency.Pro
 		withFreshness = append(slices.Clone(packages), hook)
 	}
 	_, capErr := adapter.CheckCapabilities(adapters, withFreshness)
-	for _, check := range []error{capErr, refuseGrokOverlap(visible, packages), refuseCopilotOverlap(visible, ids, ids, true, packages)} {
+	for _, check := range []error{capErr, refuseGrokOverlap(visible, packages), refuseCopilotOverlap(visible, ids, ids, true, packages), refuseOpencodeOverlap(visible, ids, ids, true, packages)} {
 		if check == nil {
 			continue
 		}
@@ -270,7 +270,9 @@ func selectionRefusal(ctx context.Context, root *os.Root, project dependency.Pro
 func checkSelectionLayout(ctx context.Context, root *os.Root, project dependency.Project, packages, withFreshness []adapter.Package, adapters []adapter.Adapter, candidate bool, refused *adapter.UnsupportedError) error {
 	ids := project.Agents
 	rules := slices.ContainsFunc(packages, func(p adapter.Package) bool { return len(p.Manifest.Artifacts.Rules) > 0 })
-	checkHosts := rules && slices.ContainsFunc(ids, func(id string) bool { return id == "antigravity" || id == "grok" || id == "copilot" })
+	checkHosts := rules && slices.ContainsFunc(ids, func(id string) bool {
+		return id == "antigravity" || id == "grok" || id == "copilot" || id == "opencode"
+	})
 	if !candidate && !checkHosts {
 		return nil
 	}

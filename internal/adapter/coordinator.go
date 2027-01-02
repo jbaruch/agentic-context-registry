@@ -39,7 +39,7 @@ func NewCoordinator(compiler SharedCompiler, adapters ...Adapter) (*Coordinator,
 
 // SeeAgents names the agents whose outputs the project keeps beyond the
 // coordinator's adapters: configured agents and agents an --agent subset
-// leaves in place. Grok and Copilot read their instruction files, so rule hosts are
+// leaves in place. Grok, Copilot and OpenCode read their instruction files, so rule hosts are
 // planned and refused across them; only the coordinator's adapters write.
 func (coordinator *Coordinator) SeeAgents(agents, configured []string) {
 	coordinator.visible = agents
@@ -278,6 +278,8 @@ func CheckCapabilities(adapters []Adapter, packages []Package) ([]Notice, error)
 				continue
 			}
 			skipped = append(skipped, Notice{Code: CodeHookSkipped, Message: fmt.Sprintf("Copilot skipped %s hook %q (%s): ACR writes no Copilot hook for the built-in freshness advisory or outside a Linux or macOS Git root.", c.Source, c.ArtifactID, c.Event)})
+		case c.AdapterID == "opencode" && c.Kind == ArtifactHook:
+			skipped = append(skipped, Notice{Code: CodeHookSkipped, Message: fmt.Sprintf("OpenCode skipped %s hook %q (%s): OpenCode runs hooks as JavaScript plugins, which ACR does not write.", c.Source, c.ArtifactID, c.Event)})
 		case c.AdapterID == "grok" && c.Kind == ArtifactHook:
 			skipped = append(skipped, Notice{Code: CodeHookSkipped, Message: fmt.Sprintf("Grok skipped %s hook %q (%s): ACR writes no Grok hook for the built-in freshness advisory or outside a POSIX Git checkout.", c.Source, c.ArtifactID, c.Event)})
 		case c.AdapterID == "antigravity" && (c.Event == manifest.HookSessionEnd || c.Event == manifest.HookUserPromptSubmit):

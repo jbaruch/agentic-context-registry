@@ -79,7 +79,7 @@ func TestReviewRecognizesEveryNativeCLI(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("installed inventory: %s", stderr)
 	}
-	if got := decodeQuality(t, out).Result.Runners; !reflect.DeepEqual(got, setup.SupportedAgents()) {
+	if got := decodeQuality(t, out).Result.Runners; !reflect.DeepEqual(got, setup.RunnerAgents()) {
 		t.Fatalf("detected %v", got)
 	}
 	code, _, stderr = runReviewFixture(t, bin, project, "", "--runner", "typo", "--runner", "claude")

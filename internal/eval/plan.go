@@ -94,7 +94,7 @@ func plan(pkg manifest.Manifest, input cli.Invocation, scenarios []scenario) cli
 		for _, h := range pkg.Artifacts.Hooks {
 			p.Hooks = append(p.Hooks, hook{ID: h.ID, Event: h.Event})
 			fmt.Fprintf(&out, "Hook %s (%s)\n", h.ID, h.Event)
-			for _, agent := range setup.SupportedAgents() {
+			for _, agent := range setup.RunnerAgents() {
 				if input.EvalRunner != "" && input.EvalRunner != agent {
 					continue
 				}

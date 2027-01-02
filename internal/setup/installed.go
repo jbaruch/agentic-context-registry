@@ -47,17 +47,21 @@ var installations = []installation{
 	{agent: "antigravity", commands: []string{"agy", "antigravity"}, homeDir: filepath.Join(".gemini", "antigravity")},
 	{agent: "grok", commands: []string{"grok"}, homeDir: ".grok"},
 	{agent: "copilot", commands: []string{"copilot"}, homeDir: ".copilot"},
+	{agent: "opencode", commands: []string{"opencode"}, homeDir: filepath.Join(".config", "opencode")},
 }
 
-// InstalledExecutables lists agents with an executable on an absolute PATH entry.
+// InstalledExecutables lists runner agents with an executable on an absolute
+// PATH entry.
 func InstalledExecutables() []string {
-	return Installed(Host{LookPath: func(name string) (string, error) {
+	found := Installed(Host{LookPath: func(name string) (string, error) {
 		path, err := exec.LookPath(name)
 		if err == nil && !filepath.IsAbs(path) {
 			return "", exec.ErrDot
 		}
 		return path, err
 	}})
+	runners := RunnerAgents()
+	return slices.DeleteFunc(found, func(agent string) bool { return !slices.Contains(runners, agent) })
 }
 
 // Installed reports which supported agents the machine has, in SupportedAgents

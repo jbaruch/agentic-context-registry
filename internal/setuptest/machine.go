@@ -22,6 +22,7 @@ import (
 var agentCommands = map[string]bool{
 	"agy": true, "antigravity": true, "claude": true, "codex": true,
 	"copilot": true, "cursor": true, "cursor-agent": true, "grok": true,
+	"opencode": true,
 }
 
 // isAgentCommand ignores case: on a case-insensitive volume, the macOS

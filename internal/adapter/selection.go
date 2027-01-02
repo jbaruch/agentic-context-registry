@@ -49,6 +49,9 @@ const (
 	ConflictGrokRuleHost      ConflictKind = "grok_rule_host"
 	ConflictCopilotSkillTrees ConflictKind = "copilot_skill_trees"
 	ConflictCopilotRuleHost   ConflictKind = "copilot_rule_host"
+	// ConflictOpencodeRuleHost: package rules land in a file OpenCode does not
+	// load. OpenCode reads one of AGENTS.md or CLAUDE.md in a directory.
+	ConflictOpencodeRuleHost ConflictKind = "opencode_rule_host"
 	// ConflictPackageScripts means the agent cannot expose standalone scripts.
 	ConflictPackageScripts ConflictKind = "package_scripts"
 )
@@ -127,6 +130,20 @@ func (selection Selection) CopilotSkillTrees() []string {
 	return trees
 }
 
+// OpencodeSkillTree names the skill tree OpenCode reuses, or "" when it keeps
+// its own. OpenCode discovers .claude/skills and .agents/skills beside
+// .opencode/skills and keys skills by name, so a skill another agent or the
+// shared surface already writes there needs no second copy.
+func (selection Selection) OpencodeSkillTree() string {
+	if selection.has("claude-code") {
+		return ".claude/skills"
+	}
+	if selection.SharedSkills {
+		return realize.SharedSurfaceRoot
+	}
+	return ""
+}
+
 // AntigravityRuleProducers lists the selected agents whose instruction host
 // can carry package rules to Antigravity.
 func (selection Selection) AntigravityRuleProducers() []string {
@@ -167,7 +184,7 @@ func (selection Selection) Conflicts() []SelectionConflict {
 		}
 	}
 	if selection.Scripts {
-		for _, agent := range selection.present("grok", "copilot", "antigravity") {
+		for _, agent := range selection.present("grok", "copilot", "opencode", "antigravity") {
 			if agent != "antigravity" || !selection.AntigravityScripts() {
 				conflicts = append(conflicts, SelectionConflict{Kind: ConflictPackageScripts, Agents: []string{agent}})
 			}
