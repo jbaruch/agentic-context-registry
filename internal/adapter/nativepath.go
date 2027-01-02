@@ -662,6 +662,13 @@ func namespacedOutput(id, target string, owner OwnerRef) bool {
 	case ArtifactScript:
 		return id != "antigravity" && id != "grok" && id != "copilot" && id != "opencode" && target == root+"/scripts/"+name+"/"+SourceBasename(owner.SourcePath)
 	case ArtifactHook:
+		if id == "opencode" {
+			// The hook's plugin sits beside the plugins of the project.
+			plugin, err := NativeArtifactFilename(owner.Source, owner.ArtifactID, ".js")
+			if err == nil && target == root+"/plugins/"+plugin {
+				return true
+			}
+		}
 		return target == root+"/hooks/"+name+"/"+SourceBasename(owner.SourcePath)
 	}
 	return false
