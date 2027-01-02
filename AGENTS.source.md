@@ -10,7 +10,7 @@ If you do not own this repository, read and follow `CONTRIBUTING.md` before maki
 
 ## Agent parity
 
-- ACR supports Claude Code, Codex, Cursor, Antigravity, Grok, and Copilot
+- ACR supports Claude Code, Codex, Cursor, Antigravity, Grok, Copilot, and OpenCode
   (`internal/adapter/`). Changes to adapter-facing behavior must work on every
   supported agent that can express the behavior.
 - Refuse an adapter only when its current official docs or source show it cannot

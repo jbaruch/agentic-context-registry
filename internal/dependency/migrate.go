@@ -24,7 +24,7 @@ import (
 // and would resolve latest straight over the barrier.
 func migrateState(project *Project, lock *Lockfile) error {
 	projectRequired, projectFeature := requiredProjectSchema(*project)
-	if err := migrateSchemaVersion(ProjectFilename, &project.SchemaVersion, copilotSchemaVersion, projectRequired, projectFeature); err != nil {
+	if err := migrateSchemaVersion(ProjectFilename, &project.SchemaVersion, opencodeSchemaVersion, projectRequired, projectFeature); err != nil {
 		return err
 	}
 	if required, _ := requiredAdapterSchema(project.Agents); required > project.SchemaVersion {
@@ -70,6 +70,9 @@ func migrateSchemaVersion(filename string, version *int, maximum, required int, 
 // requiredAdapterSchema returns the project version that introduced the newest
 // selected adapter, and that adapter, or zero when no selection needs one.
 func requiredAdapterSchema(agents []string) (int, string) {
+	if slices.Contains(agents, "opencode") {
+		return opencodeSchemaVersion, "opencode"
+	}
 	if slices.Contains(agents, "copilot") {
 		return copilotSchemaVersion, "copilot"
 	}

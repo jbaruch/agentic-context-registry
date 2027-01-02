@@ -217,7 +217,7 @@ func (application *Application) expandAllAgents(ctx context.Context, invocation 
 	}
 	detected := setup.Union(project, installed)
 	if len(detected) == 0 {
-		return invocation, cli.Error{ExitCode: cli.ExitUsage, Code: "no_agent_selected"}.WithMessage("--agent all found no supported agent in this project or installed on this machine\nrerun with --agent claude-code, --agent codex, --agent cursor, --agent antigravity, --agent grok, or --agent copilot")
+		return invocation, cli.Error{ExitCode: cli.ExitUsage, Code: "no_agent_selected"}.WithMessage("--agent all found no supported agent in this project or installed on this machine\nrerun with --agent claude-code, --agent codex, --agent cursor, --agent antigravity, --agent grok, --agent copilot, or --agent opencode")
 	}
 	if invocation.Command == cli.CommandInit {
 		stored, err := setup.Stored(invocation.ProjectDirectory)
@@ -319,6 +319,8 @@ func explain(conflict adapter.SelectionConflict, contents *cli.PackageContents) 
 		}
 	case adapter.ConflictCopilotRuleHost:
 		return explanation{reason: "this project's instruction files put package rules where copilot would miss them or see them twice", label: "does not load this project's package rule file exactly once"}
+	case adapter.ConflictOpencodeRuleHost:
+		return explanation{reason: "this project's instruction files put package rules where opencode would miss them, because it reads AGENTS.md, or CLAUDE.md when AGENTS.md is absent, and nothing else", label: "does not load this project's package rule file"}
 	case adapter.ConflictCopilotSkillTrees:
 		return explanation{reason: "copilot would discover both .claude/skills and .agents/skills", label: "copilot sees two package skill trees"}
 	case adapter.ConflictGrokRuleHost:
@@ -578,7 +580,7 @@ func supportedAgents(values []string) ([]string, error) {
 	agents := make([]string, 0, len(values))
 	for _, value := range values {
 		if !contains(setup.SupportedAgents(), value) {
-			return nil, cli.Error{ExitCode: cli.ExitUsage, Code: "usage"}.WithMessage("unsupported agent %q\npass --agent with claude-code, codex, cursor, antigravity, grok, or copilot", value)
+			return nil, cli.Error{ExitCode: cli.ExitUsage, Code: "usage"}.WithMessage("unsupported agent %q\npass --agent with claude-code, codex, cursor, antigravity, grok, copilot, or opencode", value)
 		}
 		if !contains(agents, value) {
 			agents = append(agents, value)
@@ -593,7 +595,7 @@ func supportedAgents(values []string) ([]string, error) {
 // names the flags that answer the same questions without a terminal.
 func cancelledSetup() error {
 	return cli.Error{ExitCode: cli.ExitUsage, Code: "setup_cancelled"}.WithMessage("setup cancelled\nnothing was written to " + dependency.ProjectFilename +
-		"\nrerun 'acr init' and answer the questions, or pass --agent claude-code, --agent codex, --agent cursor, --agent antigravity, --agent grok, or --agent copilot with --freshness outdated, --freshness install, or --freshness none")
+		"\nrerun 'acr init' and answer the questions, or pass --agent claude-code, --agent codex, --agent cursor, --agent antigravity, --agent grok, --agent copilot, or --agent opencode with --freshness outdated, --freshness install, or --freshness none")
 }
 
 // refuseEmptySelection rejects a selection of nothing in every mode: an
@@ -601,7 +603,7 @@ func cancelledSetup() error {
 func refuseEmptySelection(agents []string) ([]string, error) {
 	if len(agents) == 0 {
 		return nil, cli.Error{ExitCode: cli.ExitUsage, Code: "no_agent_selected"}.WithMessage("no agent adapter selected, and an " + dependency.ProjectFilename +
-			" that selects none cannot realize anything\nrerun with --agent claude-code, --agent codex, --agent cursor, --agent antigravity, --agent grok, or --agent copilot")
+			" that selects none cannot realize anything\nrerun with --agent claude-code, --agent codex, --agent cursor, --agent antigravity, --agent grok, --agent copilot, or --agent opencode")
 	}
 	return agents, nil
 }

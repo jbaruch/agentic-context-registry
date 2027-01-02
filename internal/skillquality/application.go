@@ -84,7 +84,7 @@ func (app application) executeSkill(ctx context.Context, invocation cli.Invocati
 
 func listReviewRunners(ctx context.Context, input cli.Invocation) cli.Result {
 	runners := []string{}
-	for _, agent := range setup.SupportedAgents() {
+	for _, agent := range setup.RunnerAgents() {
 		if _, err := lookupReviewExecutable(agent); err == nil {
 			runners = append(runners, agent)
 		}

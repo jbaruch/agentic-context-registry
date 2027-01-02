@@ -63,6 +63,7 @@ const (
 	SkillsSHLockSchemaVersion    = 9
 	TesslProjectSchemaVersion    = 12
 	copilotSchemaVersion         = 13
+	opencodeSchemaVersion        = 14
 	TesslLockSchemaVersion       = 10
 	RequestedLocal               = "local"
 )
@@ -741,7 +742,7 @@ func validateState(project Project, lock Lockfile) error {
 }
 
 func validateProjectState(directory string, project Project, lock Lockfile) error {
-	if err := checkSchemaVersion(ProjectFilename, project.SchemaVersion, copilotSchemaVersion); err != nil {
+	if err := checkSchemaVersion(ProjectFilename, project.SchemaVersion, opencodeSchemaVersion); err != nil {
 		return err
 	}
 	if err := checkSchemaVersion(LockFilename, lock.SchemaVersion, TesslLockSchemaVersion); err != nil {
@@ -778,9 +779,9 @@ func validateProjectFields(project Project, declarations map[string]Declaration)
 	seenAgents := make(map[string]struct{}, len(project.Agents))
 	for index, agentID := range project.Agents {
 		switch agentID {
-		case "claude-code", "codex", "cursor", "antigravity", "grok", "copilot":
+		case "claude-code", "codex", "cursor", "antigravity", "grok", "copilot", "opencode":
 		default:
-			return diagnostic.WithAdvice(fmt.Errorf("agents[%d] has unsupported adapter %q", index, agentID), "use claude-code, codex, cursor, antigravity, grok, or copilot")
+			return diagnostic.WithAdvice(fmt.Errorf("agents[%d] has unsupported adapter %q", index, agentID), "use claude-code, codex, cursor, antigravity, grok, copilot, or opencode")
 		}
 		if _, exists := seenAgents[agentID]; exists {
 			return diagnostic.WithAdvice(fmt.Errorf("agent adapter %q is selected more than once", agentID), "keep one entry")

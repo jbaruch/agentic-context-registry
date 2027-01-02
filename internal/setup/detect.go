@@ -17,10 +17,17 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/adapter/copilot"
 	"github.com/jbaruch/agentic-context-registry/internal/adapter/cursor"
 	"github.com/jbaruch/agentic-context-registry/internal/adapter/grok"
+	"github.com/jbaruch/agentic-context-registry/internal/adapter/opencode"
 )
 
 // SupportedAgents lists every adapter a project may select, in stable order.
 func SupportedAgents() []string {
+	return []string{"claude-code", "codex", "cursor", "antigravity", "grok", "copilot", "opencode"}
+}
+
+// RunnerAgents lists the agents acr review and acr eval can drive as runners.
+// OpenCode takes part in realization but has no runner, so it is not listed.
+func RunnerAgents() []string {
 	return []string{"claude-code", "codex", "cursor", "antigravity", "grok", "copilot"}
 }
 
@@ -28,7 +35,7 @@ func SupportedAgents() []string {
 // evidence of, sorted. It writes nothing, and absence of evidence is not an
 // error: a project with no agent files detects an empty set.
 func Detect(ctx context.Context, project adapter.Snapshot) ([]string, error) {
-	adapters := []adapter.Adapter{claudecode.New(), codex.New(), cursor.New(), antigravity.Adapter{}, grok.New(), copilot.New()}
+	adapters := []adapter.Adapter{claudecode.New(), codex.New(), cursor.New(), antigravity.Adapter{}, grok.New(), copilot.New(), opencode.New()}
 	detected := make([]string, 0, len(adapters))
 	for _, candidate := range adapters {
 		descriptor := candidate.Descriptor()

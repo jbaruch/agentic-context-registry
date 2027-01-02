@@ -37,7 +37,7 @@ Domain commands outside the [bundled skill lifecycle](#bundled-agent-skill) supp
 
 `init` saves the `--agent` selection. `install SOURCE|PATH` uses it only when `agents.yaml` is absent.
 `realize` and `check` use it for one invocation. Repeat the flag to select multiple agents. Supported values
-are `claude-code`, `codex`, `cursor`, `antigravity`, `grok`, and `copilot`. Without flags,
+are `claude-code`, `codex`, `cursor`, `antigravity`, `grok`, `copilot`, and `opencode`. Without flags,
 `realize` and `check` use the sorted `agents` selection in `agents.yaml`.
 
 Install and update check the resolved plugins against the proposed selection before writing `agents.yaml` or `.agents/registry.lock`. When Antigravity needs shared skills, install, update, init with locked packages, and full realize set `sharedSkills: true` and report the change, including the previous value when present. A terminal run asks which agent should host rules in root `AGENTS.md`. With `--non-interactive` or `--json`, run one of the displayed setup commands. Each targets the original project, carries forward applicable flags, and keeps compatible agents. Update applies the setting even when all locked versions are current. Dry runs preview the change. `--lock-only` skips realization and its capability check.
@@ -590,6 +590,7 @@ An agent is detected when the project tree shows evidence of it or when it is in
 | `antigravity` | `agy` or `antigravity` | `~/.gemini/antigravity` |
 | `grok` | `grok` | `~/.grok` |
 | `copilot` | `copilot` | `~/.copilot` |
+| `opencode` | `opencode` | `~/.config/opencode` |
 
 The machine check only looks, and it cannot fail setup: a home directory that is unknown or unreadable is no evidence. A project that holds only Codex files on a machine that also has Claude Code therefore selects both.
 

@@ -19,8 +19,8 @@ func Execute(input cli.Invocation) (cli.Result, error) {
 		input.EvalRunner = "claude-code"
 		return cli.Result{}, cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Actionable: true}.WithMessage("For eval, use --runner claude-code. Run %s", input.AuthorCommand())
 	}
-	if input.EvalRunner != "" && !slices.Contains(setup.SupportedAgents(), input.EvalRunner) {
-		return cli.Result{}, cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Actionable: true}.WithMessage("unknown eval runner %q\nchoose one of %v", input.EvalRunner, setup.SupportedAgents())
+	if input.EvalRunner != "" && !slices.Contains(setup.RunnerAgents(), input.EvalRunner) {
+		return cli.Result{}, cli.Error{ExitCode: cli.ExitUsage, Code: "usage", Actionable: true}.WithMessage("unknown eval runner %q\nchoose one of %v", input.EvalRunner, setup.RunnerAgents())
 	}
 	dir := input.ValidationPath
 	if !filepath.IsAbs(dir) {

@@ -56,9 +56,12 @@ func TestInstalledCountsACommandOrAHomeDirectory(t *testing.T) {
 		"copilot home":            {homeDirs: []string{".copilot"}, want: []string{"copilot"}},
 		"grok command":            {commands: []string{"grok"}, want: []string{"grok"}},
 		"grok home":               {homeDirs: []string{".grok"}, want: []string{"grok"}},
+		"opencode command":        {commands: []string{"opencode"}, want: []string{"opencode"}},
+		"opencode home":           {homeDirs: []string{".config/opencode"}, want: []string{"opencode"}},
+		"config dir alone":        {homeDirs: []string{".config"}, want: []string{}},
 		"unrelated command":       {commands: []string{"git"}, want: []string{}},
 		"every agent in supported order": {
-			commands: []string{"copilot", "grok", "agy", "cursor-agent", "codex", "claude"},
+			commands: []string{"opencode", "copilot", "grok", "agy", "cursor-agent", "codex", "claude"},
 			want:     SupportedAgents(),
 		},
 	}

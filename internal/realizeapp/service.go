@@ -21,6 +21,7 @@ import (
 	"github.com/jbaruch/agentic-context-registry/internal/adapter/copilot"
 	"github.com/jbaruch/agentic-context-registry/internal/adapter/cursor"
 	"github.com/jbaruch/agentic-context-registry/internal/adapter/grok"
+	"github.com/jbaruch/agentic-context-registry/internal/adapter/opencode"
 	"github.com/jbaruch/agentic-context-registry/internal/cli"
 	"github.com/jbaruch/agentic-context-registry/internal/dependency"
 	"github.com/jbaruch/agentic-context-registry/internal/diagnostic"
@@ -430,6 +431,13 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		[]string{"claude-code", "codex", "grok"}, []string{"claude-code"}); err != nil {
 		return Result{}, err
 	}
+	if err := refuseWithoutHostAgents(agentIDs, slices.Concat(state.Project.Agents, retainedAgents), "opencode", "OpenCode reads the files that agent realizes", []string{"claude-code", "codex", "grok", "copilot"}); err != nil {
+		return Result{}, err
+	}
+	if err := refuseCopiesOfRetained(agentIDs, state.Project.SharedSkills && ownsShared, carried, "opencode", "OpenCode", opencode.SkillsRoot,
+		[]string{"claude-code", "codex", "grok", "copilot"}, []string{"claude-code"}); err != nil {
+		return Result{}, err
+	}
 	if len(state.Project.Dependencies) != len(state.Lock.Dependencies) {
 		return Result{}, diagnostic.WithAdvice(errUnlocked, "run `"+cli.ProjectCommand(cli.RecoveryProject(ctx, projectDirectory), "acr", "install")+"` before realization")
 	}
@@ -603,6 +611,9 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		if err := refuseCopilotOverlap(visible, agentIDs, state.Project.Agents, ownsShared, packages, carried, appliedCarried); err != nil {
 			return Result{}, err
 		}
+		if err := refuseOpencodeOverlap(visible, agentIDs, state.Project.Agents, ownsShared, packages, carried, appliedCarried); err != nil {
+			return Result{}, err
+		}
 		// A subset that keeps another host's hook entries would leave that
 		// binding as it was, so it must select that host too.
 		if slices.ContainsFunc(packages, func(pkg adapter.Package) bool { return len(pkg.Manifest.Artifacts.Hooks) != 0 }) {
@@ -711,7 +722,12 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 		}
 	}
 	if slices.Contains(projectAgents, "copilot") {
-		if err := refuseRetainedCopilotRules(snapshot, intents, carried); err != nil {
+		if err := refuseRetainedRules(snapshot, intents, carried, "Copilot", adapter.CopilotInstructionHosts, adapter.CopilotInstructionHost); err != nil {
+			return Result{}, err
+		}
+	}
+	if slices.Contains(projectAgents, "opencode") {
+		if err := refuseRetainedRules(snapshot, intents, carried, "OpenCode", adapter.OpencodeInstructionHosts, adapter.OpencodeInstructionHost); err != nil {
 			return Result{}, err
 		}
 	}
@@ -731,7 +747,9 @@ func (service *Service) runRootStateFrom(ctx context.Context, root *os.Root, exp
 	selectedAntigravity := slices.Contains(agentIDs, "antigravity")
 	configuredAntigravity := slices.Contains(state.Project.Agents, "antigravity")
 	if selectedAntigravity && len(notices) > 0 {
-		deliversHooks := func(id string) bool { return id != "antigravity" && id != "grok" && id != "copilot" }
+		deliversHooks := func(id string) bool {
+			return id != "antigravity" && id != "grok" && id != "copilot" && id != "opencode"
+		}
 		activeCompanions := slices.DeleteFunc(slices.Clone(agentIDs), func(id string) bool {
 			return !deliversHooks(id) && !(id == "grok" && grokHookLayout) && !(id == "copilot" && copilotHookLayout)
 		})
@@ -1237,10 +1255,12 @@ func loadProjectInstructions(ctx context.Context, root *os.Root, agents []string
 }
 
 // Refuse relocated rule blocks when the chosen host's former producer is
-// outside the subset, so its still-visible block would survive.
-func refuseRetainedCopilotRules(project adapter.Snapshot, intents []realize.Intent, carried realize.Ledger) error {
+// outside the subset, so its still-visible block would survive. files lists
+// the instruction files the named consumer loads in this project, and host
+// says whether it loads a native path.
+func refuseRetainedRules(project adapter.Snapshot, intents []realize.Intent, carried realize.Ledger, name string, files func(adapter.Snapshot) ([]string, error), host func(string) bool) error {
 	hosts := sync.OnceValues(func() ([]string, error) {
-		return adapter.CopilotInstructionHosts(project)
+		return files(project)
 	})
 	for _, target := range carried.Targets {
 		for _, kept := range target.Entries {
@@ -1260,10 +1280,10 @@ func refuseRetainedCopilotRules(project adapter.Snapshot, intents []realize.Inte
 						return err
 					}
 					visible := func(path string) bool {
-						return adapter.CopilotInstructionHost(path) || slices.Contains(aliased, path)
+						return host(path) || slices.Contains(aliased, path)
 					}
 					if visible(target.Path) && visible(intent.Path) {
-						return cli.Error{ExitCode: cli.ExitUsage, Code: "usage"}.WithMessage("this --agent selection keeps package rules in %s and would add a second copy that Copilot also loads in %s\nadd --agent %s or run without --agent", target.Path, intent.Path, kept.Adapter)
+						return cli.Error{ExitCode: cli.ExitUsage, Code: "usage"}.WithMessage("this --agent selection keeps package rules in %s and would add a second copy that %s also loads in %s\nadd --agent %s or run without --agent", target.Path, name, intent.Path, kept.Adapter)
 					}
 				}
 			}
@@ -1310,6 +1330,27 @@ func refuseCopilotOverlap(visible adapter.Selection, selected, configured []stri
 	return nil
 }
 
+// refuseOpencodeOverlap keeps a subset from leaving the skill tree OpenCode
+// reuses stale. OpenCode loads the shared tree when no other agent writes one,
+// and the coordinator refreshes that tree only when every configured agent is
+// selected.
+func refuseOpencodeOverlap(visible adapter.Selection, selected, configured []string, ownsShared bool, packages []adapter.Package, retained ...realize.Ledger) error {
+	if !slices.Contains(visible.Agents, "opencode") || ownsShared {
+		return nil
+	}
+	retainedSharedSkills := false
+	for _, ledger := range retained {
+		for _, target := range ledger.Targets {
+			retainedSharedSkills = retainedSharedSkills || target.Owner == realize.OwnerCoordinator
+		}
+	}
+	hasSkills := slices.ContainsFunc(packages, func(pkg adapter.Package) bool { return len(pkg.Manifest.Artifacts.Skills) != 0 })
+	if retainedSharedSkills || hasSkills && visible.SharedSkills {
+		return refuseWithoutHostAgents(selected, configured, "opencode", "OpenCode reads the files that agent realizes", configured)
+	}
+	return nil
+}
+
 var ErrNoAgentsSelected = errors.New("no agent adapters selected")
 
 func noAgentsSelected(project string, owners []string) error {
@@ -1349,8 +1390,14 @@ func selectAdapters(agentIDs []string, sharedSkills bool, visible adapter.Select
 				native.Skills = trees[0]
 			}
 			adapters = append(adapters, native)
+		case "opencode":
+			native := opencode.New()
+			if tree := visible.OpencodeSkillTree(); tree != "" {
+				native.Skills = tree
+			}
+			adapters = append(adapters, native)
 		default:
-			return nil, nil, diagnostic.WithAdvice(fmt.Errorf("unsupported agent adapter %q", id), "use claude-code, codex, cursor, antigravity, grok, or copilot")
+			return nil, nil, diagnostic.WithAdvice(fmt.Errorf("unsupported agent adapter %q", id), "use claude-code, codex, cursor, antigravity, grok, copilot, or opencode")
 		}
 	}
 	return adapters, ids, nil

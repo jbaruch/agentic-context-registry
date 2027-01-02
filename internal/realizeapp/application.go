@@ -49,7 +49,7 @@ func capabilityError(ctx context.Context, err *adapter.UnsupportedError, command
 	}
 	exit, code := cli.ExitConflict, adapter.CodeUnsupportedAdapterCapability
 	if len(combinations) > 0 && !slices.ContainsFunc(combinations, func(c adapter.UnsupportedCombination) bool {
-		return c.Code != string(adapter.ConflictGrokRuleHost) && c.Code != string(adapter.ConflictCopilotRuleHost)
+		return c.Code != string(adapter.ConflictGrokRuleHost) && c.Code != string(adapter.ConflictCopilotRuleHost) && c.Code != string(adapter.ConflictOpencodeRuleHost)
 	}) {
 		exit, code = cli.ExitOperational, "realization_failed"
 	}

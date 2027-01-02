@@ -589,6 +589,7 @@ func TestInitAdapterProjectSchema(t *testing.T) {
 	}{
 		{agent: "grok", schema: 7, mergedAgents: []string{"codex", "grok"}},
 		{agent: "copilot", schema: 13, mergedAgents: []string{"codex", "copilot"}},
+		{agent: "opencode", schema: 14, mergedAgents: []string{"codex", "opencode"}},
 		{agent: "antigravity", schema: 6, detectFrom: ".agents/GEMINI.md", mergedAgents: []string{"antigravity", "codex"}},
 	} {
 		t.Run(test.agent+"/fresh", func(t *testing.T) {
